@@ -1,0 +1,114 @@
+Table users {
+  user_id UUID [pk]
+  phone_number VARCHAR(15) [unique, not null]
+  email VARCHAR(255) [unique, not null]
+  kyc_status ENUM [not null, default: 'PENDING'] // PENDING, VERIFIED, REJECTED
+  created_at TIMESTAMP [not null]
+  updated_at TIMESTAMP [not null]
+}
+
+Table accounts {
+  account_id UUID [pk]
+  user_id UUID [ref: > users.user_id, not null]
+  account_type ENUM [not null] // SAVINGS, CURRENT, WALLET, MERCHANT, SETTLEMENT_POOL
+  currency CHAR(3) [not null, default: 'INR']
+  available_balance NUMERIC(18,4) [not null, default: 0]
+  ledger_balance NUMERIC(18,4) [not null, default: 0]
+  version BIGINT [not null, default: 1]
+  status ENUM [not null] // ACTIVE, FROZEN, SUSPENDED, CLOSED
+  tier ENUM [not null] // BASIC, PREMIUM, MERCHANT
+  shard_key INTEGER [not null]
+  created_at TIMESTAMP [not null]
+  updated_at TIMESTAMP [not null]
+
+  indexes {
+    (user_id)
+    (shard_key, account_id)
+  }
+}
+
+Table transactions {
+  transaction_id UUID [pk]
+  idempotency_key VARCHAR(128) [unique, not null]
+  transaction_type ENUM [not null] // P2P, MERCHANT_PAYMENT, SETTLEMENT, REVERSAL, FEE
+  source_account_id UUID [ref: > accounts.account_id]
+  destination_account_id UUID [ref: > accounts.account_id]
+  amount NUMERIC(18,4) [not null]
+  status ENUM [not null] // INITIATED, PROCESSING, COMPLETED, FAILED, REVERSED
+  saga_id UUID [not null]
+  failure_reason VARCHAR(500)
+  created_at TIMESTAMP [not null]
+  completed_at TIMESTAMP
+  metadata JSONB [default: '{}']
+  
+  indexes {
+    (source_account_id, created_at)
+    (destination_account_id, created_at)
+    (created_at) // For time-based partitioning
+  }
+}
+
+Table ledger_entries {
+  entry_id UUID [pk]
+  transaction_id UUID [ref: > transactions.transaction_id, not null]
+  account_id UUID [ref: > accounts.account_id, not null]
+  amount NUMERIC(18,4) [not null] // Positive for credit, negative for debit
+  entry_type ENUM [not null] // DEBIT, CREDIT
+  status ENUM [not null, default: 'PENDING'] // PENDING, SETTLED
+  created_at TIMESTAMP [not null]
+
+  indexes {
+    (account_id, created_at)
+    (transaction_id)
+  }
+}
+
+Table transaction_events {
+  event_id UUID [pk]
+  saga_id UUID [not null]
+  transaction_id UUID [ref: > transactions.transaction_id, not null]
+  event_type VARCHAR(100) [not null] // e.g., PAYMENT_INITIATED, DB_COMMITTED, KAFKA_PUBLISHED
+  payload JSONB [not null]
+  created_at TIMESTAMP [not null]
+
+  indexes {
+    (saga_id)
+  }
+}
+
+Table fraud_rules {
+  rule_id UUID [pk]
+  rule_name VARCHAR(100) [not null]
+  rule_definition JSONB [not null]
+  action ENUM [not null] // BLOCK, FLAG_FOR_REVIEW, ALLOW
+  is_active BOOLEAN [not null, default: true]
+  created_at TIMESTAMP [not null]
+  updated_at TIMESTAMP [not null]
+}
+
+Table merchant_settlements {
+  settlement_id UUID [pk]
+  merchant_account_id UUID [ref: > accounts.account_id, not null]
+  total_amount NUMERIC(18,4) [not null]
+  fee_amount NUMERIC(18,4) [not null]
+  net_amount NUMERIC(18,4) [not null]
+  transaction_count INTEGER [not null]
+  status ENUM [not null] // PENDING, PROCESSING, COMPLETED, FAILED
+  settlement_date DATE [not null]
+  created_at TIMESTAMP [not null]
+  completed_at TIMESTAMP
+
+  indexes {
+    (merchant_account_id, settlement_date)
+  }
+}
+
+Table notification_log {
+  notification_id UUID [pk]
+  user_id UUID [ref: > users.user_id, not null]
+  transaction_id UUID [ref: > transactions.transaction_id]
+  notification_type ENUM [not null] // SMS, EMAIL, PUSH, WEBSOCKET
+  status ENUM [not null] // SENT, FAILED, PENDING
+  payload JSONB [not null]
+  created_at TIMESTAMP [not null]
+}

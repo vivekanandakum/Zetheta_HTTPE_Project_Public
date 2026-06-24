@@ -1,0 +1,142 @@
+openapi: 3.0.3
+info:
+  title: PayScale HTTPE API
+  version: 1.0.0
+  description: High-Throughput Transaction Processing Engine API
+servers:
+  - url: https://api.payscale.local/v1
+paths:
+  /payments:
+    post:
+      summary: Initiate a P2P Payment
+      description: Transfers funds between two accounts. Must include an idempotency key.
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          schema:
+            type: string
+            format: uuid
+          required: true
+          description: Client-generated UUID to prevent duplicate processing.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PaymentRequest'
+      responses:
+        '200':
+          description: Payment successful
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentResponse'
+        '400':
+          description: Bad request (e.g. invalid amount)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '402':
+          description: Payment Required (Insufficient Funds)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Conflict (Idempotency key in use)
+        '429':
+          description: Too Many Requests (Rate limit exceeded)
+        '500':
+          description: Internal Server Error
+
+  /accounts/{accountId}/transactions:
+    get:
+      summary: List Transactions
+      description: Returns a paginated list of transactions for an account using cursor-based pagination.
+      parameters:
+        - in: path
+          name: accountId
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - in: query
+          name: cursor
+          schema:
+            type: string
+          description: Base64 encoded UUIDv7 timestamp to fetch the next page.
+      responses:
+        '200':
+          description: A paginated list of transactions
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransactionListResponse'
+
+components:
+  schemas:
+    PaymentRequest:
+      type: object
+      required:
+        - source_account_id
+        - destination_account_id
+        - amount
+      properties:
+        source_account_id:
+          type: string
+          format: uuid
+        destination_account_id:
+          type: string
+          format: uuid
+        amount:
+          type: number
+          format: double
+          minimum: 0.01
+        metadata:
+          type: object
+          additionalProperties: true
+          
+    PaymentResponse:
+      type: object
+      properties:
+        transaction_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [INITIATED, PROCESSING, COMPLETED, FAILED]
+        amount:
+          type: number
+        created_at:
+          type: string
+          format: date-time
+          
+    TransactionListResponse:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/PaymentResponse'
+        next_cursor:
+          type: string
+          nullable: true
+          description: Cursor for the next page. Null if no more data.
+          
+    ErrorResponse:
+      type: object
+      properties:
+        error_code:
+          type: string
+          example: "INSUFFICIENT_FUNDS"
+        message:
+          type: string
+          example: "Source account balance is insufficient for this transaction."

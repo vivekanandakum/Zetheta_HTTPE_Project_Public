@@ -1,0 +1,51 @@
+@startuml
+autonumber
+actor Client
+participant "API Gateway" as Gateway
+participant "Application (Payment Service)" as App
+participant "PgBouncer" as Pooler
+participant "PostgreSQL (Primary)" as DB_Pri
+participant "PostgreSQL (Standby)" as DB_Std
+participant "Patroni (HA Manager)" as Patroni
+
+Client -> Gateway : Request
+Gateway -> App : Forward
+
+App -> Pooler : Execute Query
+Pooler -> DB_Pri : Forward Query
+
+== Node Crash ==
+destroy DB_Pri
+note right of DB_Pri: Primary Node Crashes
+
+Pooler -x DB_Pri : Connection Timeout
+App <- Pooler : DB Connection Error
+
+note right of App: Circuit Breaker detects failures
+
+alt Circuit Breaker Open
+    App --> Gateway : 503 Service Unavailable (Retry-After: 30s)
+    Gateway --> Client : 503 Service Unavailable
+end
+
+== Failover Process ==
+Patroni -> DB_Pri : Health Check (Fails)
+Patroni -> DB_Std : Promote to Primary
+activate DB_Std
+note right of DB_Std: Standby becomes New Primary
+
+Patroni -> Pooler : Update Routing Configuration
+Pooler -> DB_Std : Establish New Connections
+
+== Recovery ==
+note right of App: Circuit Breaker half-open state allows probe request
+Client -> Gateway : Retry Request
+Gateway -> App : Forward
+App -> Pooler : Execute Query
+Pooler -> DB_Std : Forward Query
+DB_Std --> Pooler : Success
+Pooler --> App : Success
+note right of App: Circuit Breaker Closes
+App --> Gateway : 200 OK
+Gateway --> Client : Success
+@enduml

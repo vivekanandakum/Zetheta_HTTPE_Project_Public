@@ -1,0 +1,33 @@
+@startuml
+autonumber
+participant "Scheduler (Cron)" as Cron
+participant "Settlement Service" as Settle
+participant "Database (Primary)" as DB
+participant "Kafka" as MQ
+
+Cron -> Settle : Trigger End of Day Settlement
+activate Settle
+
+Settle -> DB : SELECT * FROM ledger_entries WHERE status='PENDING' AND type='MERCHANT_PAYMENT'
+DB --> Settle : Return un-settled transactions
+
+Settle -> Settle : Aggregate Total Amount & Calculate Fees
+
+Settle -> DB : BEGIN Transaction
+Settle -> DB : UPDATE accounts SET balance = balance - AggregatedAmount WHERE account_type='SETTLEMENT_POOL'
+Settle -> DB : UPDATE accounts SET balance = balance + (AggregatedAmount - Fees) WHERE account_id=MerchantID
+Settle -> DB : UPDATE ledger_entries SET status='SETTLED' WHERE id IN (txn_ids)
+Settle -> DB : INSERT Outbox Event (SettlementCompleted)
+
+alt Commit Success
+    Settle -> DB : COMMIT
+    DB --> Settle : Success
+    DB -> MQ : Outbox Relay publishes SettlementCompleted
+else Deadlock / Failure
+    Settle -> DB : ROLLBACK
+    DB --> Settle : Error
+    Settle -> Settle : Retry with exponential backoff / Flag for manual intervention
+end
+
+deactivate Settle
+@enduml

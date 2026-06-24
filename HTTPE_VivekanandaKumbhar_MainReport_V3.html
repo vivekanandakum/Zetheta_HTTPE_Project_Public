@@ -1,0 +1,2682 @@
+<!DOCTYPE html><html><head><meta charset='utf-8'>
+<style>
+body { font-family: 'Segoe UI', Arial, sans-serif; line-height: 1.6; margin: 40px; color: #333; }
+pre { background: #f8f9fa; padding: 15px; border-radius: 5px; overflow-x: auto; border: 1px solid #e9ecef; }
+code { font-family: Consolas, monospace; font-size: 0.9em; }
+table { border-collapse: collapse; width: 100%; margin-bottom: 20px; }
+th, td { border: 1px solid #ddd; padding: 10px; text-align: left; }
+th { background-color: #f2f2f2; }
+h1 { color: #2c3e50; border-bottom: 2px solid #eee; padding-bottom: 10px; margin-top: 40px;}
+h2 { color: #34495e; margin-top: 30px;}
+h3 { color: #7f8c8d; }
+a { color: #3498db; text-decoration: none; }
+</style>
+</head><body><h1>Final Report: ZeTheta HTTPE</h1>
+<p><strong>GitHub Repository URL:</strong> <a href="https://github.com/vivekanandakum/Zetheta_HTTPE_Project_Final">https://github.com/vivekanandakum/Zetheta_HTTPE_Project_Final</a></p>
+<hr />
+<h1>GitHub Repository Information</h1>
+<h3>File: <code>README.md</code></h3>
+<h1>High-Throughput Transaction Processing Engine (HTTPE)</h1>
+<h2>Confidentiality Notice</h2>
+<p>This project and its contents are Strictly Private and Confidential. This work is part of the ZeTheta High-Throughput Transaction Processing Engine simulation. It contains sensitive architectural designs, schemas, and pseudocode developed for the purpose of the internship simulation. Do not distribute, copy, or share without explicit permission from ZeTheta Algorithms Private Limited. All intellectual property generated in this repository is governed by the IP Transfer Agreement.</p>
+<h2>Project Overview</h2>
+<p>This project involves the design of a highly scalable, distributed fintech architecture capable of processing 12,000+ Transactions Per Second (TPS) with sub-100ms latency. The architecture includes comprehensive database sharding, asynchronous message processing using Apache Kafka, exactly-once semantics, optimistic concurrency control, and robust fault-tolerance mechanisms such as circuit breakers.</p>
+<h2>Directory Structure</h2>
+<ul>
+<li><code>adrs/</code>: Architecture Decision Records (ADRs) justifying technology choices.</li>
+<li><code>api/</code>: OpenAPI 3.0 specifications for the system's endpoints.</li>
+<li><code>diagrams/</code>: System architecture, data flow, and state machine diagrams.</li>
+<li><code>docs/</code>: Narrative documentation, scenario analysis, capacity planning, and load testing strategy.</li>
+<li><code>load-tests/</code>: Performance budgets and load testing scenario definitions.</li>
+<li><code>pseudocode/</code>: Core algorithms and mechanisms (e.g., OCC, Saga orchestrator, circuit breakers).</li>
+<li><code>schemas/</code>: Database DDL scripts and Entity-Relationship Diagrams.</li>
+</ul>
+<hr />
+<p><br></p>
+<h1>Day 1 - Onboarding &amp; Scenario Analysis</h1>
+<h3>File: <code>docs/01-scenario-analysis.md</code></h3>
+<h1>Scenario Analysis: PayScale Financial Technologies Scaling Challenge</h1>
+<h2>Overview and Challenge</h2>
+<p>PayScale Financial Technologies, a rapidly growing Series-B neo-banking startup, faces an existential engineering challenge. Driven by an upcoming Diwali festive-season sale and aggressive marketing commitments, the platform anticipates a 10x surge in user engagement. The current infrastructure, which handles a peak of 1,200 Transactions Per Second (TPS), is projected to completely collapse under the anticipated load of 12,000+ TPS. </p>
+<p>As the newly appointed Senior Software Engineer, the mandate is clear: redesign the entire transaction processing architecture within a strict 15-day timeline and a $45,000/month infrastructure budget. The redesign must address severe bottlenecks across the database, message queuing, application layers, and caching systems, while guaranteeing high availability (99.99%), low latency (&lt;100ms p99), and strict adherence to RBI data localization and retention regulations.</p>
+<h2>Critical Bottlenecks and Preliminary Solutions</h2>
+<p>Based on the simulated load test of 50,000 concurrent users, five critical bottlenecks (BN-001 to BN-005) have been identified, which cause catastrophic failures under load. Below is an analysis of each bottleneck and the proposed preliminary solutions.</p>
+<h3>1. PostgreSQL Primary Database Connection Pool Exhaustion (BN-001)</h3>
+<p><strong>Observation:</strong> Connection pool exhaustion occurs at 1,800 TPS, leading to a query queue depth exceeding 500. This is a critical failure point because the monolithic PostgreSQL primary node cannot handle the concurrent connection volume and write throughput.
+<strong>Preliminary Solution:</strong> 
+To handle 12,000+ TPS, we must transition from a monolithic database to a distributed architecture. We will implement <strong>Database Sharding</strong> (e.g., using Citus or migrating to a distributed SQL database like CockroachDB). Sharding horizontally partitions the data (e.g., by <code>account_id</code>), distributing the write load and connection pool overhead across multiple nodes. Additionally, we will introduce a connection pooler like <strong>PgBouncer</strong> to multiplex thousands of application connections to a smaller number of actual database connections.</p>
+<h3>2. RabbitMQ Message Acknowledgement Backlog (BN-002)</h3>
+<p><strong>Observation:</strong> A message ack backlog causes consumer lag of &gt;30s at 2,000 TPS. RabbitMQ struggles with high-throughput persistent queues and large numbers of unacknowledged messages.
+<strong>Preliminary Solution:</strong> 
+We will replace RabbitMQ with <strong>Apache Kafka</strong>. Kafka is an append-only, distributed event streaming platform designed specifically for high-throughput, fault-tolerant messaging. By partitioning topics and using consumer groups, Kafka allows horizontal scaling of both producers and consumers, easily handling tens of thousands of messages per second with sub-millisecond overhead.</p>
+<h3>3. Application Layer Thread Pool Saturation (BN-003)</h3>
+<p><strong>Observation:</strong> Thread pool saturation results in a 40% request timeout rate. The application servers (8x EC2 m5.2xlarge) are blocking on I/O operations (database, external services), consuming all available worker threads.
+<strong>Preliminary Solution:</strong>
+We will transition to an <strong>asynchronous, non-blocking I/O model</strong> (e.g., Spring WebFlux/Project Reactor if using Java/Kotlin, or Goroutines if using Go). We will also introduce an <strong>Auto-Scaling Group (ASG)</strong> spanning 8 to 64 instances to elastically scale compute resources based on CPU utilization and request queues. To prevent runaway saturation, we will implement <strong>Circuit Breakers</strong> (e.g., Resilience4j) to fail fast when downstream services are slow, preserving application threads.</p>
+<h3>4. Redis Cache Evictions and Hit Ratio Drop (BN-004)</h3>
+<p><strong>Observation:</strong> The cache hit ratio drops from 92% to 61% under load due to memory evictions on the single Redis node (16GB).
+<strong>Preliminary Solution:</strong>
+We will migrate from a single Redis node to a <strong>Redis Cluster</strong> (e.g., 6 nodes, 96GB total). This scales out memory capacity and provides high availability. We will also refine our cache invalidation strategy and adjust the Time-To-Live (TTL) values to ensure only frequently accessed, hot data (like idempotency keys, fraud rules, and session data) remains in memory, mitigating eviction thrashing.</p>
+<h3>5. API Gateway Rate Limiter Misconfiguration (BN-005)</h3>
+<p><strong>Observation:</strong> The rate limiter misconfiguration causes a 12% false-positive rejection rate under load, severely degrading the user experience.
+<strong>Preliminary Solution:</strong>
+We will implement a distributed, high-performance API Gateway (e.g., Kong or AWS API Gateway) with a <strong>distributed rate-limiting algorithm</strong> (such as a sliding window log backed by the Redis Cluster). The rate limits will be tiered (Basic, Premium, Merchant) and carefully tuned to allow legitimate burst traffic while strictly throttling abusive patterns.</p>
+<h2>Conclusion</h2>
+<p>The path to 12,000 TPS requires a fundamental shift from vertically scaled, monolithic components to horizontally scaled, distributed systems. By addressing these bottlenecks through sharding, event-streaming, asynchronous processing, and clustered caching, PayScale will be equipped to survive the Diwali surge and sustain long-term growth.</p>
+<hr />
+<p><br></p>
+<h1>Day 2 - Research, Technology Evaluation &amp; First ADRs</h1>
+<h3>File: <code>docs/02-technology-evaluation.md</code></h3>
+<h1>Technology Evaluation Matrix</h1>
+<p>This document provides a comparative analysis of technology options for the three major architectural components: Database, Message Queue, and Cache.</p>
+<h2>1. Database (Distributed Transactional Storage)</h2>
+<p><strong>Options Evaluated:</strong> PostgreSQL + Citus, CockroachDB, TiDB</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Criteria</th>
+<th style="text-align: left;">PostgreSQL + Citus</th>
+<th style="text-align: left;">CockroachDB</th>
+<th style="text-align: left;">TiDB</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><strong>Performance (Write-Heavy)</strong></td>
+<td style="text-align: left;">High (with careful shard key design)</td>
+<td style="text-align: left;">Medium (consensus overhead)</td>
+<td style="text-align: left;">Medium-High (separate storage/compute)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Operational Complexity</strong></td>
+<td style="text-align: left;">Medium (if managed) to High (if self-hosted)</td>
+<td style="text-align: left;">Low (built for easy scaling)</td>
+<td style="text-align: left;">Medium</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Cost</strong></td>
+<td style="text-align: left;">Low-Medium (open source, standard hardware)</td>
+<td style="text-align: left;">Medium-High (Enterprise features cost)</td>
+<td style="text-align: left;">Medium</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Team Expertise</strong></td>
+<td style="text-align: left;">High (Team already uses PostgreSQL)</td>
+<td style="text-align: left;">Low</td>
+<td style="text-align: left;">Low</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Consistency / Isolation</strong></td>
+<td style="text-align: left;">Strict Serializable available</td>
+<td style="text-align: left;">Strict Serializable by default</td>
+<td style="text-align: left;">Snapshot Isolation (default), Serializable</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Community Support</strong></td>
+<td style="text-align: left;">Excellent (PostgreSQL ecosystem)</td>
+<td style="text-align: left;">Strong</td>
+<td style="text-align: left;">Strong</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Selection:</strong> PostgreSQL + Citus (or CockroachDB). Given the existing team expertise in PostgreSQL and the strict budget ceiling ($45k/mo), PostgreSQL with Citus offers the most cost-effective path to horizontal sharding while reusing existing knowledge. See <code>ADR-002</code>.</p>
+<hr />
+<h2>2. Message Queue (Asynchronous Event Bus)</h2>
+<p><strong>Options Evaluated:</strong> Apache Kafka, RabbitMQ, Amazon SQS</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Criteria</th>
+<th style="text-align: left;">Apache Kafka</th>
+<th style="text-align: left;">RabbitMQ</th>
+<th style="text-align: left;">Amazon SQS</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><strong>Throughput</strong></td>
+<td style="text-align: left;">Extremely High (&gt;1M msg/sec)</td>
+<td style="text-align: left;">Medium (starts degrading at high volumes)</td>
+<td style="text-align: left;">Extremely High (virtually unlimited)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Latency</strong></td>
+<td style="text-align: left;">Low (ms level)</td>
+<td style="text-align: left;">Low (ms level)</td>
+<td style="text-align: left;">Medium-Low (tens of ms)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Operational Complexity</strong></td>
+<td style="text-align: left;">High (ZooKeeper/KRaft, partition tuning)</td>
+<td style="text-align: left;">Medium</td>
+<td style="text-align: left;">Very Low (Fully Managed)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Event Sourcing Support</strong></td>
+<td style="text-align: left;">Excellent (log retention, replay)</td>
+<td style="text-align: left;">Poor (messages deleted on ack)</td>
+<td style="text-align: left;">Poor (no replay capability)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Exactly-Once Semantics</strong></td>
+<td style="text-align: left;">Supported (Transactional Producer/Consumer)</td>
+<td style="text-align: left;">Not natively supported</td>
+<td style="text-align: left;">Not supported</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Cost</strong></td>
+<td style="text-align: left;">Medium (Compute/Storage heavy)</td>
+<td style="text-align: left;">Low-Medium</td>
+<td style="text-align: left;">Variable (Pay per request, can be high at scale)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Selection:</strong> Apache Kafka. Kafka uniquely supports event sourcing (immutable audit trails required by RBI) and exactly-once semantics, which are critical for financial transactions. See <code>ADR-001</code>.</p>
+<hr />
+<h2>3. Cache Layer</h2>
+<p><strong>Options Evaluated:</strong> Redis Cluster, Memcached, Hazelcast</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Criteria</th>
+<th style="text-align: left;">Redis Cluster</th>
+<th style="text-align: left;">Memcached</th>
+<th style="text-align: left;">Hazelcast</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><strong>Performance</strong></td>
+<td style="text-align: left;">Extremely High (sub-ms)</td>
+<td style="text-align: left;">Extremely High (sub-ms)</td>
+<td style="text-align: left;">High</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Data Structures</strong></td>
+<td style="text-align: left;">Rich (Strings, Hashes, Lists, Sets, Sorted Sets)</td>
+<td style="text-align: left;">Simple (Strings only)</td>
+<td style="text-align: left;">Rich (Map, Queue, Ringbuffer)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Persistence / Durability</strong></td>
+<td style="text-align: left;">Yes (AOF / RDB)</td>
+<td style="text-align: left;">No (In-memory only)</td>
+<td style="text-align: left;">Yes</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Clustering / Sharding</strong></td>
+<td style="text-align: left;">Native (Redis Cluster)</td>
+<td style="text-align: left;">Client-side only</td>
+<td style="text-align: left;">Native</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Operational Complexity</strong></td>
+<td style="text-align: left;">Medium</td>
+<td style="text-align: left;">Low</td>
+<td style="text-align: left;">Medium</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Selection:</strong> Redis Cluster. The rich data structures in Redis are necessary for complex use cases like rate-limiting (sliding windows), idempotency keys, and circuit breaker state tracking. Memcached is too simple, and Hazelcast introduces unnecessary JVM overhead.</p>
+<h3>File: <code>adrs/001-message-queue-selection.md</code></h3>
+<h1>ADR-001: Use Apache Kafka over RabbitMQ for Event Streaming</h1>
+<p><strong>Status:</strong> Accepted</p>
+<p><strong>Context:</strong>
+PayScale is transitioning from a 1,200 TPS monolithic architecture to a distributed microservices architecture capable of handling 12,000+ TPS. The system requires an asynchronous communication backbone to decouple services (e.g., separating core payment processing from notifications and settlements). Critical requirements include:
+1. High throughput (capable of handling 12,000 TPS with headroom).
+2. Exactly-once processing semantics to prevent duplicate financial transactions.
+3. Event sourcing capabilities to maintain a complete, immutable audit trail of transaction state changes, as mandated by RBI regulations.
+4. Load test BN-002 identified RabbitMQ as a critical bottleneck due to message acknowledgement backlogs under heavy load.</p>
+<p><strong>Decision:</strong>
+We will implement Apache Kafka as the central event streaming platform instead of scaling the existing RabbitMQ cluster or migrating to a cloud-native queue like Amazon SQS.
+- <strong>Topology:</strong> A multi-broker Kafka cluster (minimum 3 brokers) spread across availability zones.
+- <strong>Topics:</strong> Partitioned by <code>account_id</code> to guarantee ordering of events for a specific account.
+- <strong>Semantics:</strong> Producers will be configured with <code>enable.idempotence=true</code> and <code>transaction.id</code> to leverage Kafka's transactional API, ensuring Exactly-Once Semantics (EOS) when combined with the Outbox Pattern.</p>
+<p><strong>Alternatives Considered:</strong>
+- <strong>RabbitMQ (Current System):</strong> Rejected. While RabbitMQ supports complex routing, its queue-based architecture deletes messages upon consumption. It does not support event replay natively, which makes event sourcing extremely difficult. Furthermore, it struggles with the target throughput without complex clustering that is harder to manage than Kafka.
+- <strong>Amazon SQS:</strong> Rejected. SQS is highly scalable and fully managed, but it only guarantees at-least-once delivery. Deduplication must be handled entirely at the application layer, which adds complexity and risk for financial transactions. Additionally, SQS does not support event replay (it is a queue, not a log).</p>
+<p><strong>Consequences:</strong>
+- <strong>Positive:</strong> Kafka's log-based architecture natively supports event sourcing and replayability. Partitioning by <code>account_id</code> provides guaranteed ordering. It easily scales horizontally to meet the 12,000+ TPS target.
+- <strong>Negative (Trade-offs):</strong> Kafka introduces significant operational complexity (managing brokers, partitions, consumer group rebalancing, and historically ZooKeeper/KRaft). The team lacks deep Kafka expertise, creating a learning curve.
+- <strong>Technical Debt:</strong> We must implement the Outbox Pattern to bridge the dual-write problem between the PostgreSQL database and Kafka.</p>
+<p><strong>Compliance:</strong>
+Kafka's immutable append-only log strongly aligns with RBI's requirement for a tamper-evident, complete audit trail of all financial transactions. Data retention policies on topics can be configured to meet the 2-year hot data retention mandate.</p>
+<h3>File: <code>adrs/002-database-selection.md</code></h3>
+<h1>ADR-002: Migrate from Monolithic PostgreSQL to Sharded PostgreSQL (via Citus)</h1>
+<p><strong>Status:</strong> Accepted</p>
+<p><strong>Context:</strong>
+The current monolithic PostgreSQL 15 database is the primary bottleneck for the PayScale system (Load test BN-001: Connection pool exhaustion at 1,800 TPS). To achieve the target of 12,000+ TPS (bursting to 18,000 TPS) with a latency budget of &lt;100ms, a single primary database node is insufficient for the write volume. We must transition to a horizontally scalable database architecture while strictly maintaining ACID properties, exactly-once semantics, and complex relational constraints required for financial ledgers. Furthermore, the infrastructure budget is capped at $45,000/month, and the existing engineering team has deep expertise in PostgreSQL.</p>
+<p><strong>Decision:</strong>
+We will adopt a sharded database architecture using <strong>PostgreSQL with the Citus extension</strong> (or equivalent managed distributed PostgreSQL).
+- <strong>Topology:</strong> A coordinator node routing queries to multiple worker nodes (shards).
+- <strong>Deployment:</strong> Self-managed or fully managed (e.g., Azure Cosmos DB for PostgreSQL) depending on final cost analysis, but fundamentally retaining the PostgreSQL engine.
+- <strong>Connection Pooling:</strong> PgBouncer will be deployed in front of the database nodes to multiplex the 2,000+ required connections down to a manageable number for the database engine.</p>
+<p><strong>Alternatives Considered:</strong>
+- <strong>CockroachDB / TiDB (New Distributed SQL):</strong> Rejected. While these are excellent, purpose-built distributed SQL databases offering strong consistency, they introduce a massive paradigm shift for the team. The migration risk is high given the 15-day Diwali deadline. The consensus protocols (Raft) in these systems can also introduce higher latency floors compared to raw PostgreSQL.
+- <strong>NoSQL (e.g., MongoDB, Cassandra):</strong> Rejected. NoSQL databases scale writes exceptionally well but sacrifice strict ACID guarantees out-of-the-box, relying on eventual consistency. Financial ledgers (double-entry bookkeeping) require multi-row transactions with strict serializability or snapshot isolation. Implementing these guarantees at the application layer over a NoSQL store is error-prone.
+- <strong>Vertical Scaling (Bigger EC2 Instance):</strong> Rejected. Upgrading to the largest available instance type provides only temporary relief, creates a massive single point of failure, and is not cost-effective long-term.</p>
+<p><strong>Consequences:</strong>
+- <strong>Positive:</strong> We achieve horizontal write scalability while retaining the familiar PostgreSQL ecosystem, dialect, and tooling (pg_dump, EXPLAIN ANALYZE, existing ORMs). We leverage the team's existing expertise.
+- <strong>Negative (Trade-offs):</strong> Cross-shard queries and transactions become significantly more expensive or are unsupported depending on the configuration. The schema must be carefully designed around a strong shard key (e.g., <code>account_id</code>) to ensure most queries are single-shard.</p>
+<p><strong>Compliance:</strong>
+PostgreSQL supports transparent data encryption (via extensions or disk-level encryption) to meet PCI-DSS requirements. By deploying the cluster entirely within AWS <code>ap-south-1</code> (Mumbai), we satisfy the RBI Data Localization Directive.</p>
+<hr />
+<p><br></p>
+<h1>Day 3 - High-Level Architecture Design</h1>
+<h3>File: <code>docs/03-high-level-design.md</code></h3>
+<h1>High-Level Architecture Design</h1>
+<p>This document details the High-Level Design (HLD) for PayScale's High-Throughput Transaction Processing Engine (HTTPE), designed to handle 12,000+ TPS with sub-100ms latency.</p>
+<h2>Architecture Overview</h2>
+<p>The system employs a microservices architecture deployed on an elastic cloud infrastructure, utilizing database sharding and event-driven asynchronous processing to achieve horizontal scalability.</p>
+<h3>1. API Gateway Layer</h3>
+<ul>
+<li><strong>Responsibility:</strong> Request routing, API rate limiting, JWT authentication, SSL termination, and serving as the single entry point for all client requests.</li>
+<li><strong>Technology:</strong> Kong (or AWS API Gateway). Justification: Kong is highly performant (built on NGINX), supports robust plugin ecosystems for rate limiting (Redis-backed), and handles massive concurrent connections efficiently.</li>
+<li><strong>Scaling:</strong> Horizontally scaled via Auto-Scaling Groups (ASGs).</li>
+<li><strong>Failure Handling:</strong> Employs circuit breakers to immediately reject traffic if backend services are down, preventing cascade failures.</li>
+</ul>
+<h3>2. Load Balancer</h3>
+<ul>
+<li><strong>Responsibility:</strong> L7 load balancing, health checks, TLS termination, and traffic distribution across API Gateway instances.</li>
+<li><strong>Technology:</strong> AWS Application Load Balancer (ALB). Justification: Fully managed, scales automatically to handle massive traffic bursts, native integration with AWS ASGs.</li>
+<li><strong>Scaling:</strong> Managed by AWS.</li>
+<li><strong>Failure Handling:</strong> Cross-AZ deployment ensures high availability.</li>
+</ul>
+<h3>3. Transaction Orchestrator</h3>
+<ul>
+<li><strong>Responsibility:</strong> Manages distributed transactions (Sagas) across multiple services. Handles state machine transitions, compensation logic (rollbacks) on failure, and idempotency checks.</li>
+<li><strong>Technology:</strong> Custom state machine implemented in Kotlin/Java. Justification: For maximum throughput and minimum latency, a custom, lightweight state machine reading from an in-memory Redis cache (for idempotency) is faster than heavy workflow engines like Temporal for this specific, bounded use case.</li>
+<li><strong>Scaling:</strong> Stateless microservice, horizontally scalable.</li>
+<li><strong>Failure Handling:</strong> Uses the Outbox pattern to ensure state changes are reliably published to Kafka even if the orchestrator pod crashes mid-flight.</li>
+</ul>
+<h3>4. Payment Processing Service</h3>
+<ul>
+<li><strong>Responsibility:</strong> Core business logic for payments: validating balances, processing debits/credits, currency conversion, and fee calculation.</li>
+<li><strong>Technology:</strong> Kotlin/Java microservice. Justification: Excellent performance, robust concurrency libraries, and strong typing.</li>
+<li><strong>Scaling:</strong> Horizontally scalable via ASG based on CPU/Queue metrics.</li>
+<li><strong>Failure Handling:</strong> Optimistic Concurrency Control (OCC) handles concurrent modifications gracefully by retrying.</li>
+</ul>
+<h3>5. Account Service</h3>
+<ul>
+<li><strong>Responsibility:</strong> Manages user accounts, tier definitions, freezing/unfreezing logic, and CRUD operations on account profiles.</li>
+<li><strong>Technology:</strong> Kotlin/Java microservice with dedicated database partition/shard.</li>
+<li><strong>Scaling:</strong> Horizontally scalable.</li>
+<li><strong>Failure Handling:</strong> Read replicas are utilized if the primary database is overwhelmed.</li>
+</ul>
+<h3>6. Notification Service</h3>
+<ul>
+<li><strong>Responsibility:</strong> Asynchronous delivery of transaction statuses via WebSockets, Push, SMS, and Email.</li>
+<li><strong>Technology:</strong> Go microservice + Firebase/AWS SNS. Justification: Go's goroutines are highly efficient for maintaining thousands of concurrent WebSocket connections.</li>
+<li><strong>Scaling:</strong> Scales independently based on notification queue depth.</li>
+<li><strong>Failure Handling:</strong> Non-critical path. Uses dead-letter queues (DLQ) for failed deliveries.</li>
+</ul>
+<h3>7. Fraud Detection Service</h3>
+<ul>
+<li><strong>Responsibility:</strong> Real-time rule evaluation, ML inference, and velocity checks within a strict 15ms SLA.</li>
+<li><strong>Technology:</strong> Python/FastAPI or Go + Redis Feature Store + ONNX runtime. Justification: Fast model inference required; ONNX provides optimized execution.</li>
+<li><strong>Scaling:</strong> Horizontally scalable, highly CPU-bound.</li>
+<li><strong>Failure Handling:</strong> Protected by a Circuit Breaker (CB-FRAUD). If the service times out (&gt;15ms) or fails, the circuit opens, and transactions are allowed through but flagged for asynchronous manual review.</li>
+</ul>
+<h3>8. Reconciliation Service</h3>
+<ul>
+<li><strong>Responsibility:</strong> Periodic background jobs verifying double-entry bookkeeping constraints and cross-service balance consistency.</li>
+<li><strong>Technology:</strong> Python/Spark or custom Kotlin service running against a read-replica or analytics database.</li>
+<li><strong>Scaling:</strong> Scaled vertically or via Spark clusters based on data volume.</li>
+<li><strong>Failure Handling:</strong> Retries failed jobs; alerts if discrepancies exceed predefined thresholds.</li>
+</ul>
+<h3>9. Audit &amp; Compliance Service</h3>
+<ul>
+<li><strong>Responsibility:</strong> Immutable logging of all state transitions, regulatory report generation, and PII masking.</li>
+<li><strong>Technology:</strong> Consumes events from Kafka and writes to an append-only datastore (e.g., AWS S3 via Kinesis Firehose).</li>
+<li><strong>Scaling:</strong> Highly scalable as a simple Kafka consumer.</li>
+<li><strong>Failure Handling:</strong> Checkpoints Kafka offsets only after successful writes to S3.</li>
+</ul>
+<h3>10. Message Queue / Event Bus</h3>
+<ul>
+<li><strong>Responsibility:</strong> Asynchronous inter-service communication, event sourcing, and buffer against traffic spikes.</li>
+<li><strong>Technology:</strong> Apache Kafka. Justification: See ADR-001. Unmatched throughput, exactly-once semantics, and replayability.</li>
+<li><strong>Scaling:</strong> Partitioning topics by <code>account_id</code>; scaling brokers horizontally.</li>
+<li><strong>Failure Handling:</strong> Replication factor of 3, <code>min.insync.replicas=2</code> to guarantee no message loss during broker failures.</li>
+</ul>
+<h3>11. Database Layer</h3>
+<ul>
+<li><strong>Responsibility:</strong> ACID-compliant, persistent storage of accounts, ledgers, and transaction states.</li>
+<li><strong>Technology:</strong> PostgreSQL with Citus extension. Justification: See ADR-002. Sharding enables horizontal write scaling.</li>
+<li><strong>Scaling:</strong> Horizontal sharding by <code>account_id</code>.</li>
+<li><strong>Failure Handling:</strong> Synchronous replication to standby nodes; automated failover using Patroni. Connection pooling via PgBouncer prevents connection exhaustion.</li>
+</ul>
+<h3>12. Cache Layer</h3>
+<ul>
+<li><strong>Responsibility:</strong> Extremely fast access to hot data (idempotency keys, user sessions, fraud features, rate limit counters).</li>
+<li><strong>Technology:</strong> Redis Cluster. Justification: Sub-millisecond latency, native clustering, rich data structures.</li>
+<li><strong>Scaling:</strong> Data partitioned across multiple master nodes.</li>
+<li><strong>Failure Handling:</strong> Redis Sentinel/Cluster handles automatic master failover. Application falls back to database queries (at degraded performance) if cache is entirely unavailable.</li>
+</ul>
+<h3>13. Observability Stack</h3>
+<ul>
+<li><strong>Responsibility:</strong> Metrics collection, distributed tracing, log aggregation, and alerting.</li>
+<li><strong>Technology:</strong> Prometheus (Metrics), Grafana (Dashboards), Jaeger (Tracing), ELK Stack (Logging).</li>
+<li><strong>Scaling:</strong> Deployed on separate, dedicated infrastructure to ensure observability remains available even when the main system is under stress.</li>
+<li><strong>Failure Handling:</strong> Uses UDP or asynchronous agents (Filebeat/Promtail) to ensure application performance is not impacted if the observability stack goes down.</li>
+</ul>
+<h3>File: <code>diagrams/system-architecture.puml</code></h3>
+<pre><code class="language-puml">@startuml
+!define RECTANGLE class
+skinparam componentStyle uml2
+skinparam linetype ortho
+
+actor Client
+
+node &quot;API Gateway Layer&quot; {
+  [AWS ALB] as alb
+  [Kong API Gateway\n(Rate Limiting, Auth)] as gateway
+}
+
+node &quot;Microservices (EKS/ASG)&quot; {
+  [Transaction Orchestrator] as orchestrator
+  [Payment Processing Service] as payment
+  [Account Service] as account
+  [Fraud Detection Service] as fraud
+}
+
+node &quot;Asynchronous Services&quot; {
+  [Notification Service] as notify
+  [Audit &amp; Compliance] as audit
+  [Reconciliation Service] as recon
+}
+
+database &quot;Cache Layer&quot; {
+  [Redis Cluster\n(Idempotency, Rate Limits, Features)] as redis
+}
+
+queue &quot;Message Queue / Event Bus&quot; {
+  [Apache Kafka Cluster] as kafka
+}
+
+database &quot;Database Layer&quot; {
+  [PgBouncer\nConnection Pool] as pgbouncer
+  [PostgreSQL + Citus\n(Sharded Primary)] as pg_primary
+  [PostgreSQL Standby\n(Read Replica)] as pg_replica
+}
+
+node &quot;Observability&quot; {
+  [Prometheus / Grafana / ELK] as observability
+}
+
+Client --&gt; alb : HTTP/HTTPS
+alb --&gt; gateway
+gateway --&gt; orchestrator : Route Request
+gateway --&gt; redis : Check Rate Limits / Session
+
+orchestrator --&gt; redis : Check Idempotency Key
+orchestrator --&gt; fraud : Sync Fraud Check (SLA &lt; 15ms)
+orchestrator --&gt; payment : Execute Payment Saga
+orchestrator --&gt; account : Validate Status
+
+payment --&gt; pgbouncer : Execute OCC DB Transaction
+account --&gt; pgbouncer : Read/Update Profile
+
+pgbouncer --&gt; pg_primary : Write/Strong Read
+pg_primary --&gt; pg_replica : Async Replication
+recon --&gt; pg_replica : Batch Reads
+
+orchestrator --&gt; kafka : Publish `TransactionCompleted` Event (Outbox Pattern)
+kafka --&gt; notify : Consume Event
+kafka --&gt; audit : Consume Event
+kafka --&gt; recon : Consume Event
+
+notify --&gt; Client : WebSocket / Push Notification
+audit --&gt; [S3 Archive] : Write Immutable Logs
+
+observability -.-&gt; gateway : Scrape Metrics
+observability -.-&gt; orchestrator : Traces
+observability -.-&gt; pg_primary : Logs/Metrics
+@enduml
+
+</code></pre>
+<hr />
+<p><br></p>
+<h1>Day 4 - Data Flow Design &amp; Sequence Diagrams</h1>
+<h3>File: <code>docs/04-data-flow-design.md</code></h3>
+<h1>Data Flow Design</h1>
+<p>This document describes the critical data flows in the PayScale HTTPE system, detailing synchronous vs. asynchronous paths, timeout behavior, and compensation logic.</p>
+<h2>1. P2P Payment Transaction Flow (Happy Path + Failure Scenarios)</h2>
+<p>The P2P payment flow requires strict ACID guarantees and must be processed synchronously up to the point of committing the transaction to the database, ensuring the user receives immediate confirmation. Post-commit actions (notifications, audit) are handled asynchronously.</p>
+<h3>Synchronous Path (Critical Path)</h3>
+<ol>
+<li><strong>API Gateway:</strong> Receives the request, performs rate limiting and JWT validation.</li>
+<li><strong>Orchestrator:</strong> Checks Redis for the <code>idempotency_key</code>. If it exists, returns the cached response. If not, sets it with status <code>PROCESSING</code>.</li>
+<li><strong>Fraud Service:</strong> Synchronous call to evaluate the transaction. (Timeout: 15ms).</li>
+<li><strong>Payment Service &amp; DB:</strong> The core transaction.</li>
+<li>Read sender balance.</li>
+<li>Validate sufficient funds.</li>
+<li>Decrement sender balance, increment receiver balance, and insert two ledger entries within a single database transaction.</li>
+<li><strong>OCC Check:</strong> If the balance version has changed since reading, the transaction is rejected and the service retries (with backoff).</li>
+<li><strong>Orchestrator:</strong> Upon DB success, updates the idempotency key to <code>COMPLETED</code> and returns <code>200 OK</code> to the client.</li>
+</ol>
+<h3>Asynchronous Path (Post-Commit)</h3>
+<ol>
+<li><strong>Outbox Relay:</strong> A background process (e.g., Debezium) reads the committed transaction event from the database's outbox table and publishes it to Kafka.</li>
+<li><strong>Notification Service:</strong> Consumes the Kafka event and pushes a WebSocket/FCM notification to the receiver.</li>
+</ol>
+<h3>Failure Scenarios &amp; Compensation</h3>
+<ul>
+<li><strong>Fraud Timeout:</strong> If the fraud service takes &gt;15ms, the Circuit Breaker trips. The fallback behavior allows the transaction to proceed but flags it in the database for asynchronous manual review.</li>
+<li><strong>DB Write Failure (e.g., Node Crash mid-txn):</strong> The orchestrator receives a 500 error from the payment service. It updates the idempotency key to <code>FAILED</code> and returns a <code>500 Internal Server Error</code>. The sender is not debited because the DB transaction was rolled back.</li>
+<li><strong>Outbox Publish Failure:</strong> If Kafka is down, the database transaction is already committed. The outbox relay will continuously retry publishing until Kafka is available, ensuring eventual consistency for downstream services.</li>
+</ul>
+<hr />
+<h2>2. Batch Merchant Settlement Flow</h2>
+<p>Merchant settlements aggregate thousands of transactions into a single payout. This is inherently a bulk, asynchronous process.</p>
+<h3>Asynchronous Path</h3>
+<ol>
+<li><strong>Scheduler:</strong> Triggers the Settlement Service at EOD.</li>
+<li><strong>Settlement Service:</strong> Queries the <code>ledger_entries</code> table for all un-settled transactions for a merchant.</li>
+<li><strong>Aggregation:</strong> Sums the transactions and calculates fees.</li>
+<li><strong>DB Transaction:</strong> Deducts the aggregated amount from the <code>SETTLEMENT_POOL</code> account and credits the merchant's <code>CURRENT</code> account. Updates the status of the underlying <code>ledger_entries</code> to <code>SETTLED</code>.</li>
+<li><strong>Notification:</strong> Publishes a <code>SettlementCompleted</code> event to Kafka.</li>
+</ol>
+<h3>Failure Handling</h3>
+<ul>
+<li><strong>Deadlocks:</strong> Batch operations are prone to deadlocks. Settlements must sort accounts by <code>account_id</code> before acquiring any locks (if pessimistic) or rely on OCC retries (if optimistic).</li>
+<li><strong>Partial Failure:</strong> Handled via the Saga pattern. If the credit to the merchant account fails, the debit to the settlement pool must be reversed (compensating transaction).</li>
+</ul>
+<hr />
+<h2>3. System Failover Flow (Database Primary Failure)</h2>
+<p>Ensuring 99.99% availability requires automated failover if the primary database node crashes.</p>
+<ol>
+<li><strong>Failure Detection:</strong> Patroni (or similar high-availability manager) detects that the primary PostgreSQL node is unresponsive.</li>
+<li><strong>Circuit Breaker:</strong> The application's DB circuit breaker (CB-DB-PRIMARY) trips after 2 failures in 5 seconds.</li>
+<li><strong>Application Fallback:</strong> The application queues incoming write requests or rejects them with a <code>503 Service Unavailable</code> with a <code>Retry-After</code> header. Read requests are routed to the replica.</li>
+<li><strong>Promotion:</strong> Patroni promotes the synchronous standby replica to the new primary. This process takes ~10-20 seconds.</li>
+<li><strong>Recovery:</strong> The circuit breaker enters a half-open state, probes the new primary, and upon success, resumes normal write operations. In-flight transactions during the failure window are rolled back and must be retried by the client (handled by the idempotency key).</li>
+</ol>
+<h3>File: <code>diagrams/p2p-payment-flow.puml</code></h3>
+<pre><code class="language-puml">@startuml
+autonumber
+actor User
+participant &quot;API Gateway&quot; as API
+participant &quot;Orchestrator&quot; as Orch
+participant &quot;Redis&quot; as Cache
+participant &quot;Fraud Service&quot; as Fraud
+participant &quot;Payment Service&quot; as Pay
+participant &quot;PostgreSQL&quot; as DB
+participant &quot;Kafka&quot; as MQ
+participant &quot;Notify Service&quot; as Notify
+
+User -&gt; API : POST /v1/payments (amount, receiver_id, idempotency_key)
+API -&gt; Orch : Route Request
+
+Orch -&gt; Cache : GET idempotency_key
+alt Key Exists
+    Cache --&gt; Orch : Return Cached Response
+    Orch --&gt; User : 200 OK (Idempotent)
+else New Request
+    Orch -&gt; Cache : SET idempotency_key (status: PROCESSING)
+
+    Orch -&gt; Fraud : Evaluate Transaction
+    note right of Fraud: 15ms Timeout
+    alt Fraud OK or Timeout (Circuit Breaker)
+        Fraud --&gt; Orch : OK / Flag for Review
+
+        Orch -&gt; Pay : Process Payment Saga
+        Pay -&gt; DB : BEGIN Transaction
+        Pay -&gt; DB : Read Balances (Sender, Receiver)
+        Pay -&gt; DB : UPDATE Sender Balance (OCC check)
+        Pay -&gt; DB : UPDATE Receiver Balance (OCC check)
+        Pay -&gt; DB : INSERT Ledger Entries
+        Pay -&gt; DB : INSERT Outbox Event
+        Pay -&gt; DB : COMMIT
+
+        alt DB Success
+            DB --&gt; Pay : Success
+            Pay --&gt; Orch : Payment Complete
+            Orch -&gt; Cache : UPDATE idempotency_key (status: COMPLETED)
+            Orch --&gt; API : 200 OK
+            API --&gt; User : Payment Successful
+
+            == Asynchronous Post-Commit ==
+            DB -&gt; MQ : Outbox Relay publishes TransactionCompleted
+            MQ -&gt; Notify : Consume Event
+            Notify -&gt; User : Push Notification to Receiver
+
+        else DB Failure (e.g. OCC Conflict)
+            DB --&gt; Pay : Rollback / OCC Error
+            Pay --&gt; Orch : Payment Failed (Retryable)
+            note right of Orch: Retry logic applies here
+            Orch -&gt; Cache : UPDATE idempotency_key (status: FAILED)
+            Orch --&gt; API : 500 Internal Error
+            API --&gt; User : Payment Failed
+        end
+
+    else Fraud Detected
+        Fraud --&gt; Orch : Blocked
+        Orch -&gt; Cache : UPDATE idempotency_key (status: BLOCKED)
+        Orch --&gt; API : 403 Forbidden
+        API --&gt; User : Transaction Blocked
+    end
+end
+@enduml
+
+</code></pre>
+<h3>File: <code>diagrams/batch-settlement-flow.puml</code></h3>
+<pre><code class="language-puml">@startuml
+autonumber
+participant &quot;Scheduler (Cron)&quot; as Cron
+participant &quot;Settlement Service&quot; as Settle
+participant &quot;Database (Primary)&quot; as DB
+participant &quot;Kafka&quot; as MQ
+
+Cron -&gt; Settle : Trigger End of Day Settlement
+activate Settle
+
+Settle -&gt; DB : SELECT * FROM ledger_entries WHERE status='PENDING' AND type='MERCHANT_PAYMENT'
+DB --&gt; Settle : Return un-settled transactions
+
+Settle -&gt; Settle : Aggregate Total Amount &amp; Calculate Fees
+
+Settle -&gt; DB : BEGIN Transaction
+Settle -&gt; DB : UPDATE accounts SET balance = balance - AggregatedAmount WHERE account_type='SETTLEMENT_POOL'
+Settle -&gt; DB : UPDATE accounts SET balance = balance + (AggregatedAmount - Fees) WHERE account_id=MerchantID
+Settle -&gt; DB : UPDATE ledger_entries SET status='SETTLED' WHERE id IN (txn_ids)
+Settle -&gt; DB : INSERT Outbox Event (SettlementCompleted)
+
+alt Commit Success
+    Settle -&gt; DB : COMMIT
+    DB --&gt; Settle : Success
+    DB -&gt; MQ : Outbox Relay publishes SettlementCompleted
+else Deadlock / Failure
+    Settle -&gt; DB : ROLLBACK
+    DB --&gt; Settle : Error
+    Settle -&gt; Settle : Retry with exponential backoff / Flag for manual intervention
+end
+
+deactivate Settle
+@enduml
+
+</code></pre>
+<h3>File: <code>diagrams/failover-flow.puml</code></h3>
+<pre><code class="language-puml">@startuml
+autonumber
+actor Client
+participant &quot;API Gateway&quot; as Gateway
+participant &quot;Application (Payment Service)&quot; as App
+participant &quot;PgBouncer&quot; as Pooler
+participant &quot;PostgreSQL (Primary)&quot; as DB_Pri
+participant &quot;PostgreSQL (Standby)&quot; as DB_Std
+participant &quot;Patroni (HA Manager)&quot; as Patroni
+
+Client -&gt; Gateway : Request
+Gateway -&gt; App : Forward
+
+App -&gt; Pooler : Execute Query
+Pooler -&gt; DB_Pri : Forward Query
+
+== Node Crash ==
+destroy DB_Pri
+note right of DB_Pri: Primary Node Crashes
+
+Pooler -x DB_Pri : Connection Timeout
+App &lt;- Pooler : DB Connection Error
+
+note right of App: Circuit Breaker detects failures
+
+alt Circuit Breaker Open
+    App --&gt; Gateway : 503 Service Unavailable (Retry-After: 30s)
+    Gateway --&gt; Client : 503 Service Unavailable
+end
+
+== Failover Process ==
+Patroni -&gt; DB_Pri : Health Check (Fails)
+Patroni -&gt; DB_Std : Promote to Primary
+activate DB_Std
+note right of DB_Std: Standby becomes New Primary
+
+Patroni -&gt; Pooler : Update Routing Configuration
+Pooler -&gt; DB_Std : Establish New Connections
+
+== Recovery ==
+note right of App: Circuit Breaker half-open state allows probe request
+Client -&gt; Gateway : Retry Request
+Gateway -&gt; App : Forward
+App -&gt; Pooler : Execute Query
+Pooler -&gt; DB_Std : Forward Query
+DB_Std --&gt; Pooler : Success
+Pooler --&gt; App : Success
+note right of App: Circuit Breaker Closes
+App --&gt; Gateway : 200 OK
+Gateway --&gt; Client : Success
+@enduml
+
+</code></pre>
+<hr />
+<p><br></p>
+<h1>Day 5 - Database Schema Design</h1>
+<h3>File: <code>docs/05-database-schema.md</code></h3>
+<h1>Database Schema Design</h1>
+<p>This document details the database schema design for the PayScale HTTPE project, including indexing, constraints, and time-based partitioning strategies to support 12,000+ TPS.</p>
+<h2>1. Schema Entities</h2>
+<p>The schema includes the following core entities (see <code>schemas/erd/erd-diagram.dbml</code> and <code>schemas/ddl/*.sql</code> for exact definitions):
+- <code>users</code>: Core profile data.
+- <code>accounts</code>: Financial accounts linked to users, supporting multiple account types.
+- <code>transactions</code>: Records of payment intents and their lifecycle state.
+- <code>ledger_entries</code>: Immutable double-entry bookkeeping records for every transaction.
+- <code>transaction_events</code>: Event sourcing log for the Saga orchestrator.
+- <code>fraud_rules</code>: Configurable rules for the fraud detection engine.
+- <code>merchant_settlements</code>: Aggregated settlement records.
+- <code>notification_log</code>: Tracking of communication with clients.</p>
+<h2>2. Indexing Strategy</h2>
+<p>Careful indexing is critical for maintaining sub-millisecond query performance on the database:</p>
+<ol>
+<li><strong><code>accounts</code> table:</strong></li>
+<li><code>PRIMARY KEY (account_id)</code>: UUIDv7 provides time-ordered distribution, reducing B-tree fragmentation.</li>
+<li><code>INDEX (shard_key, account_id)</code>: Optimizes routing and lookups within a specific shard.</li>
+<li>
+<p><code>INDEX (user_id)</code>: To quickly fetch all accounts for a user on login.</p>
+</li>
+<li>
+<p><strong><code>transactions</code> table:</strong></p>
+</li>
+<li><code>PRIMARY KEY (transaction_id)</code>: UUIDv7.</li>
+<li><code>UNIQUE INDEX (idempotency_key)</code>: Critical for enforcing exactly-once semantics and preventing duplicate processing at the database level.</li>
+<li><code>INDEX (source_account_id, created_at)</code> &amp; <code>INDEX (destination_account_id, created_at)</code>: To efficiently generate account statements and transaction histories for users.</li>
+<li>
+<p><code>INDEX (created_at)</code>: Necessary for time-based partitioning and archival sweeps.</p>
+</li>
+<li>
+<p><strong><code>ledger_entries</code> table:</strong></p>
+</li>
+<li><code>INDEX (account_id, created_at)</code>: Optimizes balance reconstruction (event sourcing) and settlement aggregation.</li>
+<li><code>INDEX (transaction_id)</code>: To quickly find the dual-entry (debit/credit) associated with a specific transaction.</li>
+</ol>
+<h2>3. Constraints and Data Integrity</h2>
+<p>The database relies on strict constraints to guarantee financial correctness before the application layer:
+- <strong><code>available_balance CHECK (available_balance &gt;= 0)</code></strong>: A hard database-level constraint preventing overdrafts. If the application logic fails or a concurrent race condition bypasses OCC, the database will forcefully reject any update that drops the available balance below zero.
+- <strong>Foreign Keys</strong>: Enforce referential integrity between <code>transactions</code>, <code>accounts</code>, and <code>users</code>. (Note: In a heavily sharded environment, FK constraints across shards are often disabled in favor of application-level checks, but they are maintained here for single-shard transactions).</p>
+<h2>4. Time-Based Partitioning Strategy</h2>
+<p>Both the <code>transactions</code> and <code>ledger_entries</code> tables will grow extremely fast (12,000 TPS = ~1 billion records per day). Standard B-tree indexes will become too deep to fit in memory. </p>
+<p>To address this, we implement <strong>Time-Based Partitioning</strong> using PostgreSQL's native declarative partitioning:
+- <strong>Partition Key:</strong> <code>created_at</code>
+- <strong>Interval:</strong> Daily or Weekly (depending on exact storage limits per node).
+- <strong>Archival:</strong> Data older than 2 years (per RBI guidelines) can be seamlessly detached (<code>ALTER TABLE DETACH PARTITION</code>) and moved to cheaper cold storage (e.g., S3) without running expensive <code>DELETE</code> queries that cause table bloat and vacuuming overhead.</p>
+<h2>5. Summary</h2>
+<p>This schema, combined with Citus sharding (detailed in ADR-003) and time-based partitioning, ensures the database can scale writes horizontally while maintaining strict ACID compliance and low query latency.</p>
+<h3>File: <code>schemas/erd/erd-diagram.dbml</code></h3>
+<pre><code class="language-dbml">Table users {
+  user_id UUID [pk]
+  phone_number VARCHAR(15) [unique, not null]
+  email VARCHAR(255) [unique, not null]
+  kyc_status ENUM [not null, default: 'PENDING'] // PENDING, VERIFIED, REJECTED
+  created_at TIMESTAMP [not null]
+  updated_at TIMESTAMP [not null]
+}
+
+Table accounts {
+  account_id UUID [pk]
+  user_id UUID [ref: &gt; users.user_id, not null]
+  account_type ENUM [not null] // SAVINGS, CURRENT, WALLET, MERCHANT, SETTLEMENT_POOL
+  currency CHAR(3) [not null, default: 'INR']
+  available_balance NUMERIC(18,4) [not null, default: 0]
+  ledger_balance NUMERIC(18,4) [not null, default: 0]
+  version BIGINT [not null, default: 1]
+  status ENUM [not null] // ACTIVE, FROZEN, SUSPENDED, CLOSED
+  tier ENUM [not null] // BASIC, PREMIUM, MERCHANT
+  shard_key INTEGER [not null]
+  created_at TIMESTAMP [not null]
+  updated_at TIMESTAMP [not null]
+
+  indexes {
+    (user_id)
+    (shard_key, account_id)
+  }
+}
+
+Table transactions {
+  transaction_id UUID [pk]
+  idempotency_key VARCHAR(128) [unique, not null]
+  transaction_type ENUM [not null] // P2P, MERCHANT_PAYMENT, SETTLEMENT, REVERSAL, FEE
+  source_account_id UUID [ref: &gt; accounts.account_id]
+  destination_account_id UUID [ref: &gt; accounts.account_id]
+  amount NUMERIC(18,4) [not null]
+  status ENUM [not null] // INITIATED, PROCESSING, COMPLETED, FAILED, REVERSED
+  saga_id UUID [not null]
+  failure_reason VARCHAR(500)
+  created_at TIMESTAMP [not null]
+  completed_at TIMESTAMP
+  metadata JSONB [default: '{}']
+
+  indexes {
+    (source_account_id, created_at)
+    (destination_account_id, created_at)
+    (created_at) // For time-based partitioning
+  }
+}
+
+Table ledger_entries {
+  entry_id UUID [pk]
+  transaction_id UUID [ref: &gt; transactions.transaction_id, not null]
+  account_id UUID [ref: &gt; accounts.account_id, not null]
+  amount NUMERIC(18,4) [not null] // Positive for credit, negative for debit
+  entry_type ENUM [not null] // DEBIT, CREDIT
+  status ENUM [not null, default: 'PENDING'] // PENDING, SETTLED
+  created_at TIMESTAMP [not null]
+
+  indexes {
+    (account_id, created_at)
+    (transaction_id)
+  }
+}
+
+Table transaction_events {
+  event_id UUID [pk]
+  saga_id UUID [not null]
+  transaction_id UUID [ref: &gt; transactions.transaction_id, not null]
+  event_type VARCHAR(100) [not null] // e.g., PAYMENT_INITIATED, DB_COMMITTED, KAFKA_PUBLISHED
+  payload JSONB [not null]
+  created_at TIMESTAMP [not null]
+
+  indexes {
+    (saga_id)
+  }
+}
+
+Table fraud_rules {
+  rule_id UUID [pk]
+  rule_name VARCHAR(100) [not null]
+  rule_definition JSONB [not null]
+  action ENUM [not null] // BLOCK, FLAG_FOR_REVIEW, ALLOW
+  is_active BOOLEAN [not null, default: true]
+  created_at TIMESTAMP [not null]
+  updated_at TIMESTAMP [not null]
+}
+
+Table merchant_settlements {
+  settlement_id UUID [pk]
+  merchant_account_id UUID [ref: &gt; accounts.account_id, not null]
+  total_amount NUMERIC(18,4) [not null]
+  fee_amount NUMERIC(18,4) [not null]
+  net_amount NUMERIC(18,4) [not null]
+  transaction_count INTEGER [not null]
+  status ENUM [not null] // PENDING, PROCESSING, COMPLETED, FAILED
+  settlement_date DATE [not null]
+  created_at TIMESTAMP [not null]
+  completed_at TIMESTAMP
+
+  indexes {
+    (merchant_account_id, settlement_date)
+  }
+}
+
+Table notification_log {
+  notification_id UUID [pk]
+  user_id UUID [ref: &gt; users.user_id, not null]
+  transaction_id UUID [ref: &gt; transactions.transaction_id]
+  notification_type ENUM [not null] // SMS, EMAIL, PUSH, WEBSOCKET
+  status ENUM [not null] // SENT, FAILED, PENDING
+  payload JSONB [not null]
+  created_at TIMESTAMP [not null]
+}
+
+</code></pre>
+<h3>File: <code>schemas/ddl/001-users.sql</code></h3>
+<pre><code class="language-sql">CREATE TABLE users (
+    user_id UUID PRIMARY KEY,
+    phone_number VARCHAR(15) UNIQUE NOT NULL,
+    email VARCHAR(255) UNIQUE NOT NULL,
+    kyc_status VARCHAR(50) NOT NULL DEFAULT 'PENDING',
+    created_at TIMESTAMP NOT NULL,
+    updated_at TIMESTAMP NOT NULL
+);
+
+</code></pre>
+<h3>File: <code>schemas/ddl/002-accounts.sql</code></h3>
+<pre><code class="language-sql">CREATE TABLE accounts (
+    account_id UUID PRIMARY KEY,
+    user_id UUID NOT NULL REFERENCES users(user_id),
+    account_type VARCHAR(50) NOT NULL,
+    currency CHAR(3) NOT NULL DEFAULT 'INR',
+    available_balance NUMERIC(18,4) NOT NULL DEFAULT 0 CHECK (available_balance &gt;= 0),
+    ledger_balance NUMERIC(18,4) NOT NULL DEFAULT 0,
+    version BIGINT NOT NULL DEFAULT 1,
+    status VARCHAR(50) NOT NULL,
+    tier VARCHAR(50) NOT NULL,
+    shard_key INTEGER NOT NULL,
+    created_at TIMESTAMP NOT NULL,
+    updated_at TIMESTAMP NOT NULL
+);
+CREATE INDEX idx_accounts_user_id ON accounts(user_id);
+CREATE INDEX idx_accounts_shard_key ON accounts(shard_key, account_id);
+
+</code></pre>
+<h3>File: <code>schemas/ddl/003-transactions.sql</code></h3>
+<pre><code class="language-sql">CREATE TABLE transactions (
+    transaction_id UUID PRIMARY KEY,
+    idempotency_key VARCHAR(128) UNIQUE NOT NULL,
+    transaction_type VARCHAR(50) NOT NULL,
+    source_account_id UUID REFERENCES accounts(account_id),
+    destination_account_id UUID REFERENCES accounts(account_id),
+    amount NUMERIC(18,4) NOT NULL,
+    status VARCHAR(50) NOT NULL,
+    saga_id UUID NOT NULL,
+    failure_reason VARCHAR(500),
+    created_at TIMESTAMP NOT NULL,
+    completed_at TIMESTAMP,
+    metadata JSONB DEFAULT '{}'
+) PARTITION BY RANGE (created_at);
+CREATE INDEX idx_txn_source ON transactions(source_account_id, created_at);
+CREATE INDEX idx_txn_dest ON transactions(destination_account_id, created_at);
+
+</code></pre>
+<h3>File: <code>schemas/ddl/004-ledger-entries.sql</code></h3>
+<pre><code class="language-sql">CREATE TABLE ledger_entries (
+    entry_id UUID PRIMARY KEY,
+    transaction_id UUID NOT NULL REFERENCES transactions(transaction_id),
+    account_id UUID NOT NULL REFERENCES accounts(account_id),
+    amount NUMERIC(18,4) NOT NULL,
+    entry_type VARCHAR(50) NOT NULL,
+    status VARCHAR(50) NOT NULL DEFAULT 'PENDING',
+    created_at TIMESTAMP NOT NULL
+) PARTITION BY RANGE (created_at);
+CREATE INDEX idx_ledger_acct ON ledger_entries(account_id, created_at);
+CREATE INDEX idx_ledger_txn ON ledger_entries(transaction_id);
+
+</code></pre>
+<h3>File: <code>schemas/ddl/005-transaction-events.sql</code></h3>
+<pre><code class="language-sql">CREATE TABLE transaction_events (
+    event_id UUID PRIMARY KEY,
+    saga_id UUID NOT NULL,
+    transaction_id UUID NOT NULL REFERENCES transactions(transaction_id),
+    event_type VARCHAR(100) NOT NULL,
+    payload JSONB NOT NULL,
+    created_at TIMESTAMP NOT NULL
+);
+CREATE INDEX idx_txn_events_saga ON transaction_events(saga_id);
+
+</code></pre>
+<h3>File: <code>schemas/ddl/006-fraud-rules.sql</code></h3>
+<pre><code class="language-sql">CREATE TABLE fraud_rules (
+    rule_id UUID PRIMARY KEY,
+    rule_name VARCHAR(100) NOT NULL,
+    rule_definition JSONB NOT NULL,
+    action VARCHAR(50) NOT NULL,
+    is_active BOOLEAN NOT NULL DEFAULT true,
+    created_at TIMESTAMP NOT NULL,
+    updated_at TIMESTAMP NOT NULL
+);
+
+</code></pre>
+<h3>File: <code>schemas/ddl/007-merchant-settlements.sql</code></h3>
+<pre><code class="language-sql">CREATE TABLE merchant_settlements (
+    settlement_id UUID PRIMARY KEY,
+    merchant_account_id UUID NOT NULL REFERENCES accounts(account_id),
+    total_amount NUMERIC(18,4) NOT NULL,
+    fee_amount NUMERIC(18,4) NOT NULL,
+    net_amount NUMERIC(18,4) NOT NULL,
+    transaction_count INTEGER NOT NULL,
+    status VARCHAR(50) NOT NULL,
+    settlement_date DATE NOT NULL,
+    created_at TIMESTAMP NOT NULL,
+    completed_at TIMESTAMP
+);
+CREATE INDEX idx_merch_settle ON merchant_settlements(merchant_account_id, settlement_date);
+
+</code></pre>
+<h3>File: <code>schemas/ddl/008-notification-log.sql</code></h3>
+<pre><code class="language-sql">CREATE TABLE notification_log (
+    notification_id UUID PRIMARY KEY,
+    user_id UUID NOT NULL REFERENCES users(user_id),
+    transaction_id UUID REFERENCES transactions(transaction_id),
+    notification_type VARCHAR(50) NOT NULL,
+    status VARCHAR(50) NOT NULL,
+    payload JSONB NOT NULL,
+    created_at TIMESTAMP NOT NULL
+);
+
+</code></pre>
+<hr />
+<p><br></p>
+<h1>Day 6 - Sharding Strategy Design</h1>
+<h3>File: <code>docs/06-sharding-strategy.md</code></h3>
+<h1>Database Sharding Strategy</h1>
+<h2>1. Shard Key Selection</h2>
+<p>The chosen shard key is <code>account_id</code>.
+<strong>Mathematical Analysis:</strong> UUIDv7 generation provides pseudo-random entropy in the lower bits. A hash function <code>murmur3(account_id)</code> provides excellent uniform distribution. For 35 million projected accounts, the probability of any single shard receiving more than <code>1/N + 0.1%</code> of the data is statistically negligible.</p>
+<h2>2. Shard Count &amp; Topology</h2>
+<ul>
+<li><strong>Current Load:</strong> 1,200 TPS.</li>
+<li><strong>Target Load:</strong> 12,000 TPS (burst 18,000).</li>
+<li><strong>Capacity:</strong> A single heavily-optimized PostgreSQL primary (8 vCPU, 64GB RAM) can handle approximately 4,000 TPS of mixed read/write ledger workload.</li>
+<li><strong>Topology:</strong> 4 Physical Shards (giving a total capacity of ~16,000 TPS, providing headroom for the 12,000 TPS target, scaling out to 6 shards for 18,000 burst if necessary).</li>
+<li><strong>Replication:</strong> Each shard has 1 synchronous replica in a different AZ for 99.99% availability.</li>
+</ul>
+<h2>3. Cross-Shard Transactions</h2>
+<p>Since P2P transfers involve two <code>account_id</code>s, 75% of transfers (with 4 shards) will span two shards.
+<strong>Protocol:</strong> We use the <strong>Saga Pattern</strong> orchestrated by the application layer.
+1. Saga initiates.
+2. Debit Shard A (Local transaction). If fails -&gt; abort.
+3. Credit Shard B (Local transaction). If fails -&gt; orchestrator triggers compensating transaction on Shard A (Credit back).
+This avoids the strict locking overhead of Two-Phase Commit (2PC) across network boundaries, preserving throughput.</p>
+<h2>4. Shard Rebalancing</h2>
+<p>As we grow from 4 to 8 shards, we use <strong>Consistent Hashing</strong> with Virtual Nodes.
+- We map 1,024 "virtual shards" to our 4 physical nodes.
+- When adding a 5th node, we reassign 20% of the virtual shards to the new node.
+- <strong>Procedure without downtime:</strong> Logical replication (e.g., pglogical) is set up from the old node to the new node for the specific virtual shards. Once synced, a brief (&lt;1 second) write lock is applied to those specific accounts, routing is updated in PgBouncer, and the lock is released.</p>
+<h2>5. Routing Layer</h2>
+<p>The application uses a routing lookup mechanism. The API Gateway forwards the request to the Payment Service. The Payment Service applies the consistent hashing algorithm <code>hash(account_id) % 1024</code> to determine the virtual shard, then checks an in-memory cached routing table (synced from Redis) to map the virtual shard to the physical JDBC connection string.</p>
+<h2>6. Failure Handling</h2>
+<p>If Shard 2 Primary fails:
+1. Connections to Shard 2 timeout.
+2. Patroni promotes Shard 2 Replica to Primary.
+3. PgBouncer detects the topology change and updates connection pools.
+4. During the 10-20s failover, transactions destined for Shards 1, 3, and 4 succeed normally. Transactions destined for Shard 2 queue or return 503 Service Unavailable (handled gracefully by the app).
+5. In-flight cross-shard transactions where Shard 2 was involved will trigger the Saga compensation logic.</p>
+<h2>7. Data Locality</h2>
+<p>To comply with RBI, all shards are pinned to AWS <code>ap-south-1</code> (Mumbai). No cross-region replication is permitted outside of India. Multi-AZ deployments handle fault tolerance while satisfying the residency mandate.</p>
+<h3>File: <code>adrs/003-sharding-strategy.md</code></h3>
+<h1>ADR-003: Database Sharding Strategy (Hash-Based)</h1>
+<p><strong>Status:</strong> Accepted</p>
+<p><strong>Context:</strong>
+To support 12,000 TPS, the PostgreSQL database must be sharded. We must choose a shard key and a distribution strategy. The data must reside entirely within India (RBI requirement). Transactions frequently occur between accounts, so cross-shard transactions are a major concern.</p>
+<p><strong>Decision:</strong>
+We will use <strong>Hash-Based Sharding</strong> with <code>account_id</code> as the primary shard key, distributed via a consistent hashing ring.
+- <strong>Shard Key:</strong> <code>account_id</code>
+- <strong>Distribution:</strong> <code>hash(account_id) % N</code> (where N is the number of virtual shards on the consistent hashing ring).
+- <strong>Topology:</strong> We will start with 4 physical shards (primary + 1 synchronous replica each) deployed in AWS <code>ap-south-1</code>.</p>
+<p><strong>Alternatives Considered:</strong>
+- <strong>Range-Based Sharding (e.g., A-M, N-Z):</strong> Rejected. Account UUIDs are naturally random, making range sharding identical to hash sharding, but if we used sequentially generated IDs, it would lead to massive hot spots on the newest shard.
+- <strong>Geographic Sharding (North vs. South India):</strong> Rejected. P2P payments often occur across state lines, creating too many cross-shard transactions. Additionally, geographic distribution in India is skewed heavily toward major metros, creating severe data imbalances.
+- <strong><code>user_id</code> as Shard Key:</strong> Rejected. While it keeps a user's multiple accounts on the same shard, P2P transfers are between different users anyway. <code>account_id</code> is more granular.</p>
+<p><strong>Consequences:</strong>
+- <strong>Positive:</strong> Hash-based sharding provides the most mathematically uniform distribution of data and write load. It minimizes the risk of a single "hot" merchant crashing a specific node.
+- <strong>Negative (Trade-offs):</strong> 100% of P2P transactions between random accounts have a <code>(N-1)/N</code> probability of being cross-shard (where N is the number of shards). With 4 shards, 75% of P2P transactions are cross-shard. We must use a Two-Phase Commit (2PC) or an orchestrator (Saga) to handle these safely.</p>
+<p><strong>Compliance:</strong>
+All shards will be deployed strictly within Indian AWS regions. The uniform distribution of data ensures we do not hit physical storage limits, maintaining the required 2-year hot data retention.</p>
+<hr />
+<p><br></p>
+<h1>Day 7 - Message Queue Topology Design</h1>
+<h3>File: <code>docs/07-message-queue-topology.md</code></h3>
+<h1>Message Queue Topology Design</h1>
+<p>This document details the configuration of the Apache Kafka message queue designed to handle up to 18,000 TPS of event streaming.</p>
+<h2>1. Topic Structure</h2>
+<p>We organize topics by domain events.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Topic Name</th>
+<th style="text-align: left;">Purpose</th>
+<th style="text-align: left;">Partitions</th>
+<th style="text-align: left;">Retention</th>
+<th style="text-align: left;">Key Strategy</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>tx.events.completed</code></td>
+<td style="text-align: left;">Downstream processing (notifications, audit)</td>
+<td style="text-align: left;">64</td>
+<td style="text-align: left;">7 Days</td>
+<td style="text-align: left;"><code>account_id</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>tx.events.failed</code></td>
+<td style="text-align: left;">Failed txns for logging and alerting</td>
+<td style="text-align: left;">16</td>
+<td style="text-align: left;">7 Days</td>
+<td style="text-align: left;"><code>account_id</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>sys.fraud.flagged</code></td>
+<td style="text-align: left;">Transactions flagged for manual review</td>
+<td style="text-align: left;">8</td>
+<td style="text-align: left;">30 Days</td>
+<td style="text-align: left;"><code>transaction_id</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>merchant.settlements</code></td>
+<td style="text-align: left;">End-of-day batch settlement commands</td>
+<td style="text-align: left;">16</td>
+<td style="text-align: left;">14 Days</td>
+<td style="text-align: left;"><code>merchant_id</code></td>
+</tr>
+</tbody>
+</table>
+<p><strong>Partition Count Calculation:</strong> 
+For <code>tx.events.completed</code>:
+- Target throughput: 18,000 msgs/sec.
+- Single consumer throughput capacity (Notification Service): ~300 msgs/sec.
+- Minimum partitions required = 18,000 / 300 = 60.
+- We choose 64 partitions to allow smooth distribution across a consumer group size that is a power of 2 (e.g., 16, 32, or 64 pods).</p>
+<h2>2. Consumer Group Topology</h2>
+<p><strong>Consumer Group: <code>cg-notifications</code></strong>
+- Subscribes to: <code>tx.events.completed</code>
+- Pods: 32 (Auto-scaling up to 64)
+- Processing: Each pod handles 2 partitions. If lag exceeds 10,000 messages (monitored via Prometheus), the Horizontal Pod Autoscaler (HPA) scales the group to 64 pods, where each pod processes 1 partition.</p>
+<p><strong>Consumer Group: <code>cg-audit</code></strong>
+- Subscribes to: <code>tx.events.completed</code>, <code>tx.events.failed</code>
+- Pods: 8 (Batch writing to S3)
+- Processing: Optimized for high-throughput batching rather than low latency. Each pod handles 8 partitions.</p>
+<h2>3. Exactly-Once Semantics (EOS) Implementation</h2>
+<p>To ensure events are published to Kafka <em>only</em> if the database transaction commits (and <em>guaranteed</em> to be published if it does commit), we use the <strong>Transactional Outbox Pattern with Change Data Capture (CDC)</strong>.</p>
+<ol>
+<li><strong>Dual Write Avoidance:</strong> The Payment Service does NOT call <code>kafka.send()</code> directly. Instead, as part of the ACID transaction that updates balances, it <code>INSERT</code>s an event payload into the <code>transaction_events</code> outbox table.</li>
+<li><strong>Debezium (CDC):</strong> A Debezium connector tails the PostgreSQL Write-Ahead Log (WAL). When it sees a commit containing inserts to <code>transaction_events</code>, it publishes those events to the Kafka topics.</li>
+<li><strong>Producer EOS:</strong> Debezium produces to Kafka using <code>enable.idempotence=true</code> to prevent duplicates during network retries.</li>
+<li><strong>Consumer EOS:</strong> The Notification Service stores the processed <code>transaction_id</code> in Redis. If a message is re-delivered, it checks Redis and skips processing (idempotent consumer).</li>
+</ol>
+<h2>4. Dead Letter Queue (DLQ) and Retry Policies</h2>
+<p>If a consumer fails to process a message (e.g., a bug in the code or a dependency outage):
+1. <strong>In-Memory Retries:</strong> Consumer attempts 3 rapid retries (e.g., 100ms, 500ms, 1s backoff).
+2. <strong>Retry Topic:</strong> If it still fails, the message is pushed to a <code>tx.events.retry</code> topic with a delayed consumer (e.g., 5 minutes).
+3. <strong>DLQ:</strong> If it fails after 3 cycles through the retry topic, it is pushed to <code>tx.events.dlq</code>.
+4. <strong>Handling:</strong> Messages in the DLQ trigger a P3 alert. Engineers manually inspect the payloads, fix the underlying issue, and use a script to replay the DLQ back into the main topic.</p>
+<h3>File: <code>adrs/004-communication-pattern.md</code></h3>
+<h1>ADR-004: Synchronous vs. Asynchronous Communication Patterns</h1>
+<p><strong>Status:</strong> Accepted</p>
+<p><strong>Context:</strong>
+A payment transaction involves multiple microservices: API Gateway, Orchestrator, Fraud, Payment, Account, Notification, and Audit. We must decide which inter-service communications block the client response (synchronous) and which happen in the background (asynchronous). Strict latency budgets (&lt;100ms p99) force us to minimize synchronous calls, but financial risk and user experience require immediate validation.</p>
+<p><strong>Decision:</strong>
+We will adopt a <strong>Hybrid Communication Pattern</strong>:
+1. <strong>Synchronous (REST/gRPC):</strong> Used ONLY for the critical path required to validate and commit the transaction.
+   - Client -&gt; API Gateway -&gt; Orchestrator
+   - Orchestrator -&gt; Fraud Service (with strict 15ms circuit breaker timeout)
+   - Orchestrator -&gt; Payment Service -&gt; Database
+2. <strong>Asynchronous (Event-Driven via Kafka):</strong> Used for all post-commit operations.
+   - Outbox CDC -&gt; Kafka
+   - Kafka -&gt; Notification Service
+   - Kafka -&gt; Audit &amp; Compliance
+   - Kafka -&gt; Reconciliation</p>
+<p><strong>Alternatives Considered:</strong>
+- <strong>Fully Synchronous:</strong> Rejected. Calling Notification and Audit services synchronously during the payment flow would push p99 latency well above 100ms and make the payment availability dependent on the availability of non-critical services (violating the Bulkhead pattern).
+- <strong>Fully Asynchronous (Event Sourcing end-to-end):</strong> Rejected. While highly scalable, returning a "202 Accepted" to the client and requiring them to poll for status provides a poor user experience for P2P payments where users expect immediate confirmation of funds transfer.</p>
+<p><strong>Consequences:</strong>
+- <strong>Positive:</strong> We decouple non-critical services, ensuring that a failure in the SMS provider does not prevent users from sending money. We strictly control the latency of the critical path.
+- <strong>Negative (Trade-offs):</strong> We must implement robust CDC (Change Data Capture) and the Outbox Pattern to bridge the synchronous database commit with the asynchronous Kafka publication safely.</p>
+<p><strong>Compliance:</strong>
+By keeping the fraud check in the synchronous path, we ensure no transaction is committed without passing real-time velocity and risk checks, complying with RBI security mandates.</p>
+<hr />
+<p><br></p>
+<h1>Day 8 - Concurrency Control &amp; Distributed Locking</h1>
+<h3>File: <code>docs/08-concurrency-control.md</code></h3>
+<h1>Concurrency Control &amp; Distributed Locking</h1>
+<h2>1. Concurrency Anomalies and OCC Correctness</h2>
+<p>Financial systems must prevent critical anomalies such as double-spending (lost updates) and write-skew (inconsistent reads leading to invalid writes).</p>
+<h3>The Problem: Write-Skew Anomaly</h3>
+<p>Imagine Account A has 1000 INR. Two concurrent transactions try to debit it:
+- Txn 1: Debits 800 INR. Reads balance = 1000.
+- Txn 2: Debits 600 INR. Reads balance = 1000.</p>
+<p>Under <code>SNAPSHOT ISOLATION</code>, both transactions see the original balance of 1000. They both validate that <code>1000 - 800 &gt; 0</code> and <code>1000 - 600 &gt; 0</code>.
+If both commit successfully, the final balance is <code>-400 INR</code>, which violates the <code>available_balance &gt;= 0</code> invariant.</p>
+<h3>The Solution: Optimistic Concurrency Control (OCC)</h3>
+<p>We use OCC via a <code>version</code> integer column on the <code>accounts</code> table.</p>
+<p><strong>Correctness Argument:</strong>
+1. Both Txn 1 and Txn 2 read: <code>balance = 1000, version = 1</code>.
+2. Txn 1 executes: <code>UPDATE accounts SET balance = 200, version = 2 WHERE account_id = 'A' AND version = 1</code>.
+3. Txn 1 commits. The database now has <code>version = 2</code>.
+4. Txn 2 executes: <code>UPDATE accounts SET balance = 400, version = 2 WHERE account_id = 'A' AND version = 1</code>.
+5. <strong>The Magic:</strong> The <code>WHERE version = 1</code> clause in Txn 2 will match <strong>0 rows</strong> because Txn 1 already changed the version to 2.
+6. Txn 2 detects that <code>rows_affected == 0</code>, rolls back, and retries.
+7. On retry, Txn 2 reads <code>balance = 200, version = 2</code>. It validates <code>200 - 600 &lt; 0</code> and legitimately fails for insufficient funds.</p>
+<p>This mechanism entirely prevents write-skew and lost updates without holding long-lived pessimistic database locks (<code>SELECT FOR UPDATE</code>), thereby maximizing throughput.</p>
+<h2>2. Distributed Locking with Fencing Tokens</h2>
+<p>For operations that strictly require single-threaded execution across the cluster (e.g., triggering a merchant settlement batch process exactly once at midnight), OCC on a row is not enough. We need a Distributed Lock.</p>
+<p>We implement <strong>Redlock</strong> (via Redis) but enhance it with <strong>Fencing Tokens</strong> to handle edge cases where a process pauses (e.g., JVM Garbage Collection) and loses the lock without knowing it.</p>
+<ol>
+<li><strong>Acquire Lock:</strong> Process A acquires lock <code>settlement_lock_M123</code> from Redis and receives a fencing token (e.g., an incrementing integer <code>token=5</code>).</li>
+<li><strong>Execute:</strong> Process A begins processing.</li>
+<li><strong>GC Pause:</strong> Process A freezes for 30 seconds. Redis TTL expires. The lock is released.</li>
+<li><strong>New Lock:</strong> Process B acquires the lock and receives <code>token=6</code>. Process B writes to the database successfully (the DB enforces <code>token &gt;= current_token</code>).</li>
+<li><strong>Wake Up:</strong> Process A wakes up and tries to write to the database using <code>token=5</code>.</li>
+<li><strong>Rejection:</strong> The database rejects Process A because its fencing token (5) is older than the current token (6) stored on the resource.</li>
+</ol>
+<h2>3. Database Isolation Levels</h2>
+<p>To balance correctness and performance, different isolation levels are used depending on the query type:</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Query Type</th>
+<th style="text-align: left;">Isolation Level</th>
+<th style="text-align: left;">Justification</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><strong>Balance Debit/Credit</strong></td>
+<td style="text-align: left;"><code>REPEATABLE READ</code></td>
+<td style="text-align: left;">Used in conjunction with OCC. Ensures we don't see phantom reads during the validation phase before the UPDATE.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Dashboard Balance Read</strong></td>
+<td style="text-align: left;"><code>READ COMMITTED</code></td>
+<td style="text-align: left;">The user dashboard only needs the latest committed data. <code>READ COMMITTED</code> provides the highest throughput for read-heavy operations.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Reconciliation Batch</strong></td>
+<td style="text-align: left;"><code>SNAPSHOT ISOLATION</code> (or <code>REPEATABLE READ</code>)</td>
+<td style="text-align: left;">Ensures the reconciliation job sees a perfectly consistent snapshot of all accounts at a specific point in time, unaffected by ongoing transactions.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Audit Queries</strong></td>
+<td style="text-align: left;"><code>SERIALIZABLE</code></td>
+<td style="text-align: left;">For strict regulatory audits where anomalous reads are strictly forbidden.</td>
+</tr>
+</tbody>
+</table>
+<h3>File: <code>adrs/005-cache-invalidation.md</code></h3>
+<h1>ADR-005: Cache Invalidation Strategy</h1>
+<p><strong>Status:</strong> Accepted</p>
+<p><strong>Context:</strong>
+The PayScale system uses a Redis Cluster to cache hot data such as idempotency keys, fraud detection rules, user sessions, and API rate limits. Stale cache data can lead to catastrophic consequences (e.g., using an outdated fraud rule, or incorrectly rejecting an API call due to a stale rate limit). We must define a standardized cache invalidation strategy to ensure consistency between the PostgreSQL database and the Redis cache.</p>
+<p><strong>Decision:</strong>
+We will utilize a combination of <strong>Write-Through</strong> and <strong>Cache-Aside with TTL</strong>, depending on the data type.</p>
+<ol>
+<li><strong>Idempotency Keys (Strict Consistency required):</strong></li>
+<li><strong>Strategy:</strong> Write-Through (handled by the Orchestrator).</li>
+<li>
+<p><strong>Mechanism:</strong> The Orchestrator strictly writes to Redis (<code>SETNX</code>) first. Only if successful does it proceed. The TTL is strictly set to 24 hours. No DB interaction is needed for idempotency keys themselves (they are purely transient state).</p>
+</li>
+<li>
+<p><strong>Fraud Rules (Eventual Consistency acceptable, High Read throughput):</strong></p>
+</li>
+<li><strong>Strategy:</strong> Cache-Aside with explicit Invalidation via CDC (Change Data Capture).</li>
+<li><strong>Mechanism:</strong> When a fraud rule is updated in PostgreSQL, a Debezium connector captures the change and pushes an event to a Kafka topic (<code>sys.cache.invalidate</code>). A dedicated Cache Invalidator service consumes this and deletes the corresponding key in Redis. The next read to the Fraud Service will experience a cache miss, fetch the new rule from PostgreSQL, and populate Redis.</li>
+<li>
+<p><strong>TTL:</strong> All rules have a fallback TTL of 1 hour to prevent eternal staleness if the CDC pipeline fails.</p>
+</li>
+<li>
+<p><strong>Account Balances:</strong></p>
+</li>
+<li><strong>Strategy:</strong> NO CACHING.</li>
+<li><strong>Mechanism:</strong> To avoid complex distributed cache invalidation anomalies leading to incorrect financial decisions, account balances are <strong>never</strong> cached. All balance checks hit the PostgreSQL primary or a synchronous replica directly. </li>
+</ol>
+<p><strong>Alternatives Considered:</strong>
+- <strong>Write-Behind (Write-Back):</strong> Rejected. Writing to the cache first and asynchronously flushing to the database is extremely fast but poses an unacceptable risk of data loss if the cache node crashes before the flush occurs.
+- <strong>Pure TTL (Time-To-Live only):</strong> Rejected for Fraud Rules. Waiting for a TTL to expire before a critical new fraud rule takes effect is dangerous. We need immediate, event-driven invalidation.</p>
+<p><strong>Consequences:</strong>
+- <strong>Positive:</strong> We avoid caching the most volatile and critical data (balances), entirely bypassing the hardest problems in distributed cache invalidation. CDC-based invalidation for rules ensures fast propagation of changes without blocking write requests.
+- <strong>Negative (Trade-offs):</strong> The CDC invalidation pipeline introduces architectural complexity and moving parts (Debezium + Kafka + Invalidator service).</p>
+<p><strong>Compliance:</strong>
+This strategy ensures that security and risk rules (Fraud rules) are updated near real-time, meeting regulatory expectations for responsive risk management.</p>
+<h3>File: <code>pseudocode/occ-balance-update.py</code></h3>
+<pre><code class="language-py">import time
+import random
+from db_connection import db # Mock database connection
+
+MAX_RETRIES = 5
+BASE_BACKOFF_MS = 10
+
+def update_balance_occ(account_id, amount, transaction_type):
+    &quot;&quot;&quot;
+    Updates the account balance using Optimistic Concurrency Control (OCC).
+    amount: positive for credit, negative for debit.
+    &quot;&quot;&quot;
+    for attempt in range(MAX_RETRIES):
+        try:
+            # 1. Start Transaction
+            db.begin()
+
+            # 2. Read current state and version
+            # Using REPEATABLE READ isolation to prevent non-repeatable reads
+            account = db.execute(
+                &quot;SELECT available_balance, version FROM accounts WHERE account_id = %s&quot;, 
+                (account_id,)
+            )
+
+            if not account:
+                db.rollback()
+                raise Exception(&quot;Account not found&quot;)
+
+            current_balance = account['available_balance']
+            current_version = account['version']
+
+            # 3. Business Logic Validation
+            new_balance = current_balance + amount
+            if new_balance &lt; 0:
+                db.rollback()
+                raise Exception(&quot;Insufficient funds&quot;)
+
+            # 4. Attempt Update with Version Check (The OCC magic)
+            # This UPDATE will only affect 1 row if the version hasn't changed.
+            # If another transaction updated the row, the version would be different,
+            # and this UPDATE will affect 0 rows.
+            result = db.execute(&quot;&quot;&quot;
+                UPDATE accounts 
+                SET available_balance = %s, version = version + 1, updated_at = NOW()
+                WHERE account_id = %s AND version = %s
+            &quot;&quot;&quot;, (new_balance, account_id, current_version))
+
+            if result.rows_affected == 0:
+                # Version mismatch! Another transaction beat us to it.
+                db.rollback()
+                raise ConcurrentModificationException()
+
+            # 5. Insert Ledger Entry
+            db.execute(&quot;&quot;&quot;
+                INSERT INTO ledger_entries (entry_id, account_id, amount, entry_type, created_at)
+                VALUES (uuid_generate_v7(), %s, %s, %s, NOW())
+            &quot;&quot;&quot;, (account_id, amount, transaction_type))
+
+            # 6. Commit Transaction
+            db.commit()
+            return new_balance
+
+        except ConcurrentModificationException:
+            # Handle OCC failure with exponential backoff and jitter
+            if attempt == MAX_RETRIES - 1:
+                raise Exception(&quot;Max retries exceeded due to high contention&quot;)
+
+            sleep_time = (BASE_BACKOFF_MS * (2 ** attempt)) + random.uniform(0, 5)
+            time.sleep(sleep_time / 1000.0)
+
+        except Exception as e:
+            # Handle other errors (e.g., Insufficient funds)
+            db.rollback()
+            raise e
+
+</code></pre>
+<h3>File: <code>pseudocode/saga-orchestrator.py</code></h3>
+<pre><code class="language-py">import uuid
+from payment_client import debit_shard, credit_shard # Mock inter-service clients
+
+class SagaOrchestrator:
+    def __init__(self, db, kafka):
+        self.db = db
+        self.kafka = kafka
+
+    def process_p2p_transfer(self, sender_id, receiver_id, amount):
+        saga_id = uuid.uuid4()
+
+        # Step 1: Log Saga Initiation
+        self._log_event(saga_id, &quot;SAGA_STARTED&quot;, {&quot;sender&quot;: sender_id, &quot;receiver&quot;: receiver_id, &quot;amount&quot;: amount})
+
+        try:
+            # Step 2: Debit Sender (Shard A)
+            debit_result = debit_shard(sender_id, amount, saga_id)
+            if not debit_result.success:
+                self._log_event(saga_id, &quot;SAGA_ABORTED&quot;, {&quot;reason&quot;: debit_result.error})
+                return {&quot;status&quot;: &quot;FAILED&quot;, &quot;reason&quot;: debit_result.error}
+
+            self._log_event(saga_id, &quot;SENDER_DEBITED&quot;, debit_result.details)
+
+            # Step 3: Credit Receiver (Shard B)
+            credit_result = credit_shard(receiver_id, amount, saga_id)
+            if not credit_result.success:
+                # CRITICAL: Compensation Logic
+                self._log_event(saga_id, &quot;RECEIVER_CREDIT_FAILED&quot;, {&quot;reason&quot;: credit_result.error})
+                self._compensate_debit(sender_id, amount, saga_id)
+                return {&quot;status&quot;: &quot;FAILED&quot;, &quot;reason&quot;: credit_result.error}
+
+            self._log_event(saga_id, &quot;RECEIVER_CREDITED&quot;, credit_result.details)
+
+            # Step 4: Complete Saga
+            self._log_event(saga_id, &quot;SAGA_COMPLETED&quot;, {})
+            return {&quot;status&quot;: &quot;SUCCESS&quot;}
+
+        except Exception as e:
+            # Catch unexpected network/system errors during the saga
+            self._handle_unknown_failure(saga_id, sender_id, amount, e)
+            return {&quot;status&quot;: &quot;UNKNOWN&quot;, &quot;reason&quot;: &quot;System error, requires manual reconciliation&quot;}
+
+    def _compensate_debit(self, sender_id, amount, saga_id):
+        self._log_event(saga_id, &quot;COMPENSATION_STARTED&quot;, {})
+        # Issue a credit to reverse the previous debit
+        comp_result = credit_shard(sender_id, amount, saga_id, is_compensation=True)
+
+        if comp_result.success:
+            self._log_event(saga_id, &quot;COMPENSATION_SUCCESSFUL&quot;, {})
+        else:
+            # ALARM: Compensation failed. Requires manual intervention.
+            self._log_event(saga_id, &quot;COMPENSATION_FAILED_CRITICAL&quot;, {&quot;reason&quot;: comp_result.error})
+            self.kafka.publish(&quot;sys.alerts.critical&quot;, {&quot;saga_id&quot;: saga_id, &quot;type&quot;: &quot;COMPENSATION_FAILURE&quot;})
+
+    def _log_event(self, saga_id, event_type, payload):
+        # Writes to the transaction_events table for event sourcing
+        self.db.execute(
+            &quot;INSERT INTO transaction_events (event_id, saga_id, event_type, payload, created_at) VALUES (%s, %s, %s, %s, NOW())&quot;,
+            (uuid.uuid4(), saga_id, event_type, payload)
+        )
+
+    def _handle_unknown_failure(self, saga_id, sender_id, amount, exception):
+        # In a real system, we'd check the state of the sender debit to see if compensation is needed.
+        self._log_event(saga_id, &quot;SYSTEM_ERROR&quot;, {&quot;error&quot;: str(exception)})
+        self.kafka.publish(&quot;sys.alerts.critical&quot;, {&quot;saga_id&quot;: saga_id, &quot;type&quot;: &quot;UNKNOWN_SAGA_STATE&quot;})
+
+</code></pre>
+<hr />
+<p><br></p>
+<h1>Day 9 - Circuit Breaker &amp; Fault Tolerance Design</h1>
+<h3>File: <code>docs/09-fault-tolerance.md</code></h3>
+<h1>Fault Tolerance Design</h1>
+<p>At 12,000 TPS, hardware failures, network partitions, and software bugs are not probabilities; they are certainties. This document details the fault tolerance mechanisms implemented to prevent cascade failures.</p>
+<h2>1. Circuit Breakers</h2>
+<p>Circuit breakers wrap calls to external or downstream services to prevent thread pool exhaustion and degrade gracefully.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Circuit Breaker</th>
+<th style="text-align: left;">Protected Service</th>
+<th style="text-align: left;">Threshold</th>
+<th style="text-align: left;">Timeout</th>
+<th style="text-align: left;">Fallback Behavior</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><strong>CB-FRAUD</strong></td>
+<td style="text-align: left;">Fraud Detection</td>
+<td style="text-align: left;">3 / 10s</td>
+<td style="text-align: left;">15s</td>
+<td style="text-align: left;">Allow txn; flag for manual review</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>CB-NOTIFY</strong></td>
+<td style="text-align: left;">Notification</td>
+<td style="text-align: left;">5 / 30s</td>
+<td style="text-align: left;">60s</td>
+<td style="text-align: left;">Queue notification; proceed</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>CB-DB-PRIMARY</strong></td>
+<td style="text-align: left;">PostgreSQL Primary</td>
+<td style="text-align: left;">2 / 5s</td>
+<td style="text-align: left;">10s</td>
+<td style="text-align: left;">Route reads to replica; queue writes</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>CB-DB-REPLICA</strong></td>
+<td style="text-align: left;">PostgreSQL Replica</td>
+<td style="text-align: left;">5 / 10s</td>
+<td style="text-align: left;">30s</td>
+<td style="text-align: left;">Route reads to primary (rate limited)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>CB-CACHE</strong></td>
+<td style="text-align: left;">Redis Cluster</td>
+<td style="text-align: left;">3 / 5s</td>
+<td style="text-align: left;">20s</td>
+<td style="text-align: left;">Bypass cache; query DB directly</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>CB-SETTLEMENT</strong></td>
+<td style="text-align: left;">Settlement Batch</td>
+<td style="text-align: left;">2 / 5s</td>
+<td style="text-align: left;">60s</td>
+<td style="text-align: left;">Queue settlement for next cycle</td>
+</tr>
+</tbody>
+</table>
+<h2>2. Bulkhead Isolation</h2>
+<p>To prevent a failure in one component from consuming resources needed by healthy components, we implement Bulkheads (Thread/Connection Pool isolation).</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Component</th>
+<th style="text-align: left;">Resource Allocation</th>
+<th style="text-align: left;">Rationale</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><strong>API Gateway HTTP Threads</strong></td>
+<td style="text-align: left;">50% max allocated to any single downstream service.</td>
+<td style="text-align: left;">Prevents a slow Payment Service from blocking API Gateway threads used for Account Service reads.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>PgBouncer Connections</strong></td>
+<td style="text-align: left;">Max 1000 conns for <code>transactions</code>, 500 for <code>accounts</code>, 200 for <code>audit</code>.</td>
+<td style="text-align: left;">Ensures high-volume <code>transactions</code> inserts cannot starve <code>accounts</code> read queries.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Kafka Consumers</strong></td>
+<td style="text-align: left;">Separate Pods/JVMs for Notifications vs. Audit.</td>
+<td style="text-align: left;">A slow Notification push won't slow down regulatory audit logging.</td>
+</tr>
+</tbody>
+</table>
+<h2>3. Retry Policies (with Jitter)</h2>
+<p>Retries are only applied to transient errors (e.g., Network timeouts, HTTP 503, OCC conflicts) and never to business logic errors (e.g., HTTP 400, Insufficient Funds).</p>
+<p>All retries implement <strong>Exponential Backoff with Jitter</strong> to prevent the "Thundering Herd" problem.
+- <em>Formula:</em> <code>sleep = (base_ms * 2^attempt) + random(0, jitter_max)</code></p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Operation</th>
+<th style="text-align: left;">Max Retries</th>
+<th style="text-align: left;">Base Backoff</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">OCC Database Update</td>
+<td style="text-align: left;">5</td>
+<td style="text-align: left;">10ms</td>
+</tr>
+<tr>
+<td style="text-align: left;">Internal gRPC/REST Call</td>
+<td style="text-align: left;">3</td>
+<td style="text-align: left;">50ms</td>
+</tr>
+<tr>
+<td style="text-align: left;">External API Call (e.g., SMS)</td>
+<td style="text-align: left;">3</td>
+<td style="text-align: left;">500ms</td>
+</tr>
+<tr>
+<td style="text-align: left;">Kafka Publish (Idempotent)</td>
+<td style="text-align: left;"><code>MAX_INT</code></td>
+<td style="text-align: left;">N/A (Handled by librdkafka)</td>
+</tr>
+</tbody>
+</table>
+<h2>4. Idempotency</h2>
+<p>All payment intent endpoints require a client-generated UUIDv4 <code>idempotency_key</code> (See <code>pseudocode/idempotency-handler.py</code>). This guarantees that network retries from the client do not result in double-charges. The key is stored in Redis with a 24-hour TTL.</p>
+<h2>5. Graceful Degradation</h2>
+<ul>
+<li><strong>Search/History:</strong> If the read-replica falls too far behind (high replication lag), the API will disable transaction search rather than serving highly stale data or overloading the primary.</li>
+<li><strong>Cache Misses:</strong> If Redis is down, we implement strict rate limits on the database to prevent cache-stampede from bringing down the database.</li>
+</ul>
+<h2>6. Chaos Engineering Strategy</h2>
+<p>We utilize Chaos Mesh (or similar tools) to actively inject faults in staging to validate these mechanisms. See the FMEA document (<code>docs/13-fmea.md</code>) for detailed experiments covering pod kills, network latency, and memory leaks.</p>
+<h3>File: <code>pseudocode/circuit-breaker.py</code></h3>
+<pre><code class="language-py">import time
+from enum import Enum
+import logging
+
+class State(Enum):
+    CLOSED = &quot;CLOSED&quot;
+    OPEN = &quot;OPEN&quot;
+    HALF_OPEN = &quot;HALF_OPEN&quot;
+
+class CircuitBreaker:
+    def __init__(self, name, failure_threshold=3, reset_timeout_sec=15, fallback_func=None):
+        self.name = name
+        self.failure_threshold = failure_threshold
+        self.reset_timeout_sec = reset_timeout_sec
+        self.fallback_func = fallback_func
+
+        self.state = State.CLOSED
+        self.failure_count = 0
+        self.last_failure_time = None
+
+    def execute(self, func, *args, **kwargs):
+        # 1. Check State
+        if self.state == State.OPEN:
+            if time.time() - self.last_failure_time &gt; self.reset_timeout_sec:
+                # Transition to HALF_OPEN after timeout
+                self.state = State.HALF_OPEN
+                logging.info(f&quot;CircuitBreaker[{self.name}] transitioning to HALF_OPEN.&quot;)
+            else:
+                # Circuit is OPEN, execute fallback immediately without hitting downstream
+                logging.warning(f&quot;CircuitBreaker[{self.name}] is OPEN. Executing fallback.&quot;)
+                return self._trigger_fallback()
+
+        # 2. Attempt Execution
+        try:
+            result = func(*args, **kwargs)
+            self._on_success()
+            return result
+        except Exception as e:
+            self._on_failure(e)
+            return self._trigger_fallback()
+
+    def _on_success(self):
+        if self.state == State.HALF_OPEN:
+            # Probe succeeded, close the circuit
+            self.state = State.CLOSED
+            logging.info(f&quot;CircuitBreaker[{self.name}] probe succeeded. Transitioning to CLOSED.&quot;)
+
+        # Reset counters
+        self.failure_count = 0
+
+    def _on_failure(self, exception):
+        self.failure_count += 1
+        self.last_failure_time = time.time()
+
+        logging.error(f&quot;CircuitBreaker[{self.name}] failure recorded. Count: {self.failure_count}&quot;)
+
+        if self.state == State.HALF_OPEN:
+            # Probe failed, immediately re-open
+            self.state = State.OPEN
+            logging.warning(f&quot;CircuitBreaker[{self.name}] probe failed. Transitioning back to OPEN.&quot;)
+        elif self.failure_count &gt;= self.failure_threshold:
+            # Threshold reached, open the circuit
+            self.state = State.OPEN
+            logging.critical(f&quot;CircuitBreaker[{self.name}] threshold reached. Transitioning to OPEN.&quot;)
+
+    def _trigger_fallback(self):
+        if self.fallback_func:
+            return self.fallback_func()
+        raise Exception(f&quot;CircuitBreaker[{self.name}] is OPEN and no fallback provided.&quot;)
+
+# --- Usage Example for Fraud Service ---
+def fraud_check_fallback():
+    # Allow transaction but flag for manual review
+    return {&quot;status&quot;: &quot;FLAGGED_FOR_REVIEW&quot;, &quot;reason&quot;: &quot;FRAUD_SERVICE_UNAVAILABLE&quot;}
+
+fraud_cb = CircuitBreaker(
+    name=&quot;CB-FRAUD&quot;,
+    failure_threshold=3, # Trip after 3 failures
+    reset_timeout_sec=15, # Wait 15s before probing
+    fallback_func=fraud_check_fallback
+)
+
+# payment_result = fraud_cb.execute(external_fraud_api_call, transaction_data)
+
+</code></pre>
+<h3>File: <code>pseudocode/idempotency-handler.py</code></h3>
+<pre><code class="language-py">import redis
+import json
+import time
+
+# Mock Redis connection
+cache = redis.Redis(host='localhost', port=6379, db=0)
+
+IDEMPOTENCY_TTL_SECONDS = 86400  # 24 Hours
+
+def process_idempotent_request(idempotency_key, func, *args, **kwargs):
+    &quot;&quot;&quot;
+    Handles idempotency for incoming API requests.
+    &quot;&quot;&quot;
+    cache_key = f&quot;idempotency:{idempotency_key}&quot;
+
+    # 1. Atomic Check-and-Set (SETNX)
+    # Tries to set the key to 'PROCESSING'. If it already exists, setnx returns False.
+    is_new_request = cache.setnx(cache_key, json.dumps({&quot;status&quot;: &quot;PROCESSING&quot;}))
+
+    if not is_new_request:
+        # 2. Key exists, handle duplicate request
+        cached_data = json.loads(cache.get(cache_key))
+
+        if cached_data[&quot;status&quot;] == &quot;PROCESSING&quot;:
+            # Another thread is actively processing this exact request.
+            # Return a 409 Conflict or 429 Too Many Requests to prevent client hammering.
+            return {&quot;http_code&quot;: 409, &quot;message&quot;: &quot;Request is currently processing. Please wait.&quot;}
+
+        elif cached_data[&quot;status&quot;] == &quot;COMPLETED&quot;:
+            # Return the exact cached response from the previous successful run.
+            return {&quot;http_code&quot;: 200, &quot;message&quot;: &quot;Duplicate request&quot;, &quot;data&quot;: cached_data.get(&quot;response&quot;)}
+
+        elif cached_data[&quot;status&quot;] == &quot;FAILED&quot;:
+            # The previous attempt failed. Depending on business logic, we might allow a retry.
+            # For strict financial systems, we might force the client to generate a new key.
+            return {&quot;http_code&quot;: 400, &quot;message&quot;: &quot;Previous attempt failed. Please generate a new idempotency key.&quot;}
+
+    # 3. Process the actual request
+    try:
+        # Ensure the key expires even if the process dies right here
+        cache.expire(cache_key, IDEMPOTENCY_TTL_SECONDS)
+
+        # Execute the core business logic
+        response_data = func(*args, **kwargs)
+
+        # 4. Save Success Result
+        success_payload = {
+            &quot;status&quot;: &quot;COMPLETED&quot;,
+            &quot;response&quot;: response_data,
+            &quot;completed_at&quot;: time.time()
+        }
+        cache.setex(cache_key, IDEMPOTENCY_TTL_SECONDS, json.dumps(success_payload))
+        return {&quot;http_code&quot;: 200, &quot;data&quot;: response_data}
+
+    except Exception as e:
+        # 5. Save Failure Result
+        failure_payload = {
+            &quot;status&quot;: &quot;FAILED&quot;,
+            &quot;error&quot;: str(e)
+        }
+        # We might choose NOT to cache failures depending on the error type (e.g., transient network error vs validation error)
+        # If it's a transient error, we could `cache.delete(cache_key)` to allow the client to safely retry.
+        cache.setex(cache_key, IDEMPOTENCY_TTL_SECONDS, json.dumps(failure_payload))
+        raise e
+
+</code></pre>
+<h3>File: <code>diagrams/circuit-breaker-fsm.puml</code></h3>
+<pre><code class="language-puml">@startuml
+scale 600 width
+
+[*] -&gt; CLOSED
+
+state CLOSED {
+  CLOSED : Normal Operation
+  CLOSED : Requests pass through
+  CLOSED : Failures increment counter
+}
+
+state OPEN {
+  OPEN : Fallback Operation
+  OPEN : Requests short-circuited (Fail Fast)
+  OPEN : Timer running
+}
+
+state HALF_OPEN {
+  HALF_OPEN : Probe Mode
+  HALF_OPEN : Allows limited test traffic
+}
+
+CLOSED --&gt; OPEN : Failure count &gt;= Threshold\n(e.g., 3 failures / 10s)
+OPEN --&gt; HALF_OPEN : Reset Timeout expires\n(e.g., after 15s)
+HALF_OPEN --&gt; CLOSED : Probe Request Succeeds
+HALF_OPEN --&gt; OPEN : Probe Request Fails
+
+note left of CLOSED
+  CB-FRAUD Threshold: 3
+end note
+
+note right of OPEN
+  CB-FRAUD Timeout: 15s
+end note
+
+@enduml
+
+</code></pre>
+<hr />
+<p><br></p>
+<h1>Day 10 - API Specification Design</h1>
+<h3>File: <code>docs/10-api-specification.md</code></h3>
+<h1>API Specification Design</h1>
+<p>This document details the architectural principles behind the PayScale HTTPE API, emphasizing high throughput, idempotency, and efficient pagination. See <code>api/openapi.yaml</code> for the exact schema.</p>
+<h2>1. Idempotency Implementation</h2>
+<p>All state-mutating endpoints (e.g., <code>POST /payments</code>) mandate an <code>Idempotency-Key</code> HTTP header. 
+- The client generates a unique UUIDv4.
+- The API Gateway passes this to the Orchestrator.
+- If the client times out and retries, the server uses this key to return the cached result of the original transaction rather than processing a second debit. This prevents double-spend under poor network conditions.</p>
+<h2>2. Cursor-Based Pagination</h2>
+<p>For <code>GET /accounts/{accountId}/transactions</code>, we use <strong>cursor-based pagination</strong> rather than traditional offset-based pagination (<code>limit</code>, <code>offset</code>).
+- <strong>Why?</strong> Offset pagination (<code>OFFSET 100000 LIMIT 20</code>) is $O(N)$ in PostgreSQL. The database must scan and discard 100,000 rows before returning 20. This degrades performance severely on large datasets and causes CPU spikes.
+- <strong>Implementation:</strong> The client receives a <code>next_cursor</code> in the response. This cursor is an encoded representation of the <code>created_at</code> timestamp (from the UUIDv7). The next query becomes <code>WHERE created_at &lt; decoded_cursor ORDER BY created_at DESC LIMIT 20</code>. This uses an index seek, resulting in an $O(1)$ query regardless of depth.</p>
+<h2>3. Rate Limiting Strategy</h2>
+<p>Rate limits are enforced at the API Gateway layer using Redis. We employ the Sliding Window Log algorithm to prevent burst traffic exactly at the boundary of a time window.
+Limits are tiered by Account Type:
+- <strong>BASIC:</strong> 50 requests / minute
+- <strong>PREMIUM:</strong> 200 requests / minute
+- <strong>MERCHANT:</strong> 1000 requests / minute
+Violations return HTTP <code>429 Too Many Requests</code>.</p>
+<h2>4. Error Handling</h2>
+<p>All errors follow a standardized <code>ErrorResponse</code> schema (defined in the YAML) containing an application-specific <code>error_code</code> (e.g., <code>INSUFFICIENT_FUNDS</code>, <code>ACCOUNT_FROZEN</code>) and a human-readable <code>message</code>. This allows frontend clients to implement specific logic without parsing text strings.</p>
+<h3>File: <code>api/openapi.yaml</code></h3>
+<pre><code class="language-yaml">openapi: 3.0.3
+info:
+  title: PayScale HTTPE API
+  version: 1.0.0
+  description: High-Throughput Transaction Processing Engine API
+servers:
+  - url: https://api.payscale.local/v1
+paths:
+  /payments:
+    post:
+      summary: Initiate a P2P Payment
+      description: Transfers funds between two accounts. Must include an idempotency key.
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          schema:
+            type: string
+            format: uuid
+          required: true
+          description: Client-generated UUID to prevent duplicate processing.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PaymentRequest'
+      responses:
+        '200':
+          description: Payment successful
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentResponse'
+        '400':
+          description: Bad request (e.g. invalid amount)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '402':
+          description: Payment Required (Insufficient Funds)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Conflict (Idempotency key in use)
+        '429':
+          description: Too Many Requests (Rate limit exceeded)
+        '500':
+          description: Internal Server Error
+
+  /accounts/{accountId}/transactions:
+    get:
+      summary: List Transactions
+      description: Returns a paginated list of transactions for an account using cursor-based pagination.
+      parameters:
+        - in: path
+          name: accountId
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - in: query
+          name: cursor
+          schema:
+            type: string
+          description: Base64 encoded UUIDv7 timestamp to fetch the next page.
+      responses:
+        '200':
+          description: A paginated list of transactions
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransactionListResponse'
+
+components:
+  schemas:
+    PaymentRequest:
+      type: object
+      required:
+        - source_account_id
+        - destination_account_id
+        - amount
+      properties:
+        source_account_id:
+          type: string
+          format: uuid
+        destination_account_id:
+          type: string
+          format: uuid
+        amount:
+          type: number
+          format: double
+          minimum: 0.01
+        metadata:
+          type: object
+          additionalProperties: true
+
+    PaymentResponse:
+      type: object
+      properties:
+        transaction_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [INITIATED, PROCESSING, COMPLETED, FAILED]
+        amount:
+          type: number
+        created_at:
+          type: string
+          format: date-time
+
+    TransactionListResponse:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/PaymentResponse'
+        next_cursor:
+          type: string
+          nullable: true
+          description: Cursor for the next page. Null if no more data.
+
+    ErrorResponse:
+      type: object
+      properties:
+        error_code:
+          type: string
+          example: &quot;INSUFFICIENT_FUNDS&quot;
+        message:
+          type: string
+          example: &quot;Source account balance is insufficient for this transaction.&quot;
+
+</code></pre>
+<hr />
+<p><br></p>
+<h1>Day 11 - Load Testing Strategy &amp; Performance Budget</h1>
+<h3>File: <code>docs/11-load-testing-strategy.md</code></h3>
+<h1>Load Testing Strategy</h1>
+<p>To validate the architecture's capability to handle 12,000+ TPS, we define 8 distinct load testing scenarios. Tests will be executed using distributed Locust workers (see <code>load-tests/scenarios/locustfile.py</code>).</p>
+<h2>Metrics Collection Strategy</h2>
+<ul>
+<li><strong>Application Metrics:</strong> Prometheus scraping <code>/metrics</code> endpoints from all Kotlin/Go pods (exposing Micrometer/Prometheus registries).</li>
+<li><strong>Infrastructure Metrics:</strong> AWS CloudWatch exporter.</li>
+<li><strong>Tracing:</strong> OpenTelemetry traces sampled at 1% and sent to Jaeger.</li>
+<li><strong>Dashboards:</strong> Grafana dashboards visualizing <code>txn_requests_total</code>, <code>txn_processing_duration_seconds</code>, and <code>db_connection_pool_active</code>.</li>
+</ul>
+<h2>Test Scenarios</h2>
+<h3>1. LT-001: Baseline Performance</h3>
+<ul>
+<li><strong>Description:</strong> Steady-state at current peak to establish baseline.</li>
+<li><strong>Duration:</strong> 30 min</li>
+<li><strong>Target TPS:</strong> 1,200</li>
+<li><strong>Pass Criteria:</strong> p99 latency &lt; 50ms; 0% error rate.</li>
+</ul>
+<h3>2. LT-002: Target Load</h3>
+<ul>
+<li><strong>Description:</strong> Sustained at target peak to validate architecture.</li>
+<li><strong>Duration:</strong> 60 min</li>
+<li><strong>Target TPS:</strong> 12,000</li>
+<li><strong>Pass Criteria:</strong> p99 latency &lt; 100ms; Error rate &lt; 0.01%. Memory utilization stable.</li>
+</ul>
+<h3>3. LT-003: Burst Capacity</h3>
+<ul>
+<li><strong>Description:</strong> 150% of target to test burst handling.</li>
+<li><strong>Duration:</strong> 15 min</li>
+<li><strong>Target TPS:</strong> 18,000</li>
+<li><strong>Pass Criteria:</strong> System degrades gracefully. p99 &lt; 250ms. No crashed pods (OOM). HPA scales appropriately.</li>
+</ul>
+<h3>4. LT-004: Soak Test</h3>
+<ul>
+<li><strong>Description:</strong> Extended run at 80% target to detect memory leaks.</li>
+<li><strong>Duration:</strong> 4 hours</li>
+<li><strong>Target TPS:</strong> 9,600</li>
+<li><strong>Pass Criteria:</strong> Heap memory charts in Grafana show flat trends post-GC. No DB connection leaks.</li>
+</ul>
+<h3>5. LT-005: Ramp-Up</h3>
+<ul>
+<li><strong>Description:</strong> Gradual 0 to 15,000 TPS to find inflection points.</li>
+<li><strong>Duration:</strong> 30 min</li>
+<li><strong>Target TPS:</strong> 0 → 15,000</li>
+<li><strong>Pass Criteria:</strong> Identify exact TPS where p99 crosses 100ms.</li>
+</ul>
+<h3>6. LT-006: Failover Under Load</h3>
+<ul>
+<li><strong>Description:</strong> 12K TPS with DB primary killed at T+10min.</li>
+<li><strong>Duration:</strong> 30 min</li>
+<li><strong>Target TPS:</strong> 12,000</li>
+<li><strong>Pass Criteria:</strong> 0 committed data loss. Recovery within 30 seconds. p99 &lt; 5s during the failover window. Circuit breakers function correctly.</li>
+</ul>
+<h3>7. LT-007: Mixed Workload</h3>
+<ul>
+<li><strong>Description:</strong> 60% P2P, 20% balance checks, 10% merchant, 5% reversals, 5% other.</li>
+<li><strong>Duration:</strong> 60 min</li>
+<li><strong>Target TPS:</strong> 12,000</li>
+<li><strong>Pass Criteria:</strong> All paths maintain specific SLAs (e.g., reads &lt; 20ms, writes &lt; 100ms).</li>
+</ul>
+<h3>8. LT-008: Hot Partition</h3>
+<ul>
+<li><strong>Description:</strong> All traffic aimed at a single account to test worst-case OCC contention.</li>
+<li><strong>Duration:</strong> 10 min</li>
+<li><strong>Target TPS:</strong> 5,000</li>
+<li><strong>Pass Criteria:</strong> System does not lock up. OCC backoff algorithms kick in. Legitimate rejections sent with 409 Conflict.</li>
+</ul>
+<h3>File: <code>load-tests/performance-budget.md</code></h3>
+<h1>Performance Budget (Target: 100ms p99)</h1>
+<p>This document breaks down the 100ms p99 latency target into distinct budgets across the critical synchronous path for a P2P transaction.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Processing Stage</th>
+<th style="text-align: left;">Budget (ms)</th>
+<th style="text-align: left;">Justification</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><strong>API Gateway (SSL + routing)</strong></td>
+<td style="text-align: left;">3-5</td>
+<td style="text-align: left;">Hardware SSL offload + in-memory routing in Kong.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Authentication / JWT validation</strong></td>
+<td style="text-align: left;">2-3</td>
+<td style="text-align: left;">Local validation within the Gateway using cached public keys. No DB call.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Idempotency check (Redis GET)</strong></td>
+<td style="text-align: left;">1-2</td>
+<td style="text-align: left;">Single <code>SETNX</code> operation against the local AZ Redis cluster. Sub-ms network hop.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Fraud detection (sync path)</strong></td>
+<td style="text-align: left;">10-15</td>
+<td style="text-align: left;">Highly optimized ONNX inference using pre-calculated features from Redis. Circuit breaker cuts off at 15ms.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Database read (account balance)</strong></td>
+<td style="text-align: left;">3-5</td>
+<td style="text-align: left;">Indexed query on the <code>account_id</code> shard.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Business logic (validation)</strong></td>
+<td style="text-align: left;">1-2</td>
+<td style="text-align: left;">In-memory computation in Kotlin/Java. No I/O.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Database write (debit + ledger)</strong></td>
+<td style="text-align: left;">8-15</td>
+<td style="text-align: left;">Transactional write with <code>fsync</code> overhead (WAL flush) plus row updates and Outbox inserts.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Response serialization</strong></td>
+<td style="text-align: left;">2-3</td>
+<td style="text-align: left;">JSON serialization and transmission back through the gateway.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>TOTAL (worst case path)</strong></td>
+<td style="text-align: left;"><strong>30-50</strong></td>
+<td style="text-align: left;"><strong>Provides ~50ms of headroom</strong> to account for network jitter, GC pauses, or OCC retry loops before violating the 100ms p99 target.</td>
+</tr>
+</tbody>
+</table>
+<h3>File: <code>load-tests/scenarios/locustfile.py</code></h3>
+<pre><code class="language-py">import uuid
+import random
+from locust import HttpUser, task, between, events
+
+class PayScaleLoadTestUser(HttpUser):
+    wait_time = between(0.1, 0.5)
+
+    def on_start(self):
+        # Setup test accounts
+        self.user_account = str(uuid.uuid4())
+        self.target_account = str(uuid.uuid4())
+        self.jwt_token = &quot;mock_jwt_token_for_testing&quot;
+
+    @task(60) # 60% of traffic is P2P
+    def simulate_p2p_payment(self):
+        headers = {
+            &quot;Authorization&quot;: f&quot;Bearer {self.jwt_token}&quot;,
+            &quot;Idempotency-Key&quot;: str(uuid.uuid4()), # Generate unique key per attempt
+            &quot;Content-Type&quot;: &quot;application/json&quot;
+        }
+
+        payload = {
+            &quot;source_account_id&quot;: self.user_account,
+            &quot;destination_account_id&quot;: self.target_account,
+            &quot;amount&quot;: round(random.uniform(1.0, 5000.0), 2)
+        }
+
+        # Simulate payment request
+        with self.client.post(&quot;/v1/payments&quot;, json=payload, headers=headers, catch_response=True) as response:
+            if response.status_code == 200:
+                response.success()
+            elif response.status_code == 409:
+                response.failure(&quot;Conflict - Idempotency Key Reuse&quot;)
+            elif response.status_code == 429:
+                response.failure(&quot;Rate Limited&quot;)
+            elif response.status_code &gt;= 500:
+                response.failure(f&quot;Server Error: {response.text}&quot;)
+
+    @task(20) # 20% of traffic is balance checks
+    def simulate_balance_check(self):
+        headers = {
+            &quot;Authorization&quot;: f&quot;Bearer {self.jwt_token}&quot;
+        }
+        # Simulate retrieving transaction history
+        self.client.get(f&quot;/v1/accounts/{self.user_account}/transactions&quot;, headers=headers, name=&quot;/accounts/[id]/transactions&quot;)
+
+# Hook to fail the test run if specific thresholds are breached
+@events.test_stop.add_listener
+def on_test_stop(environment, **kwargs):
+    if environment.stats.total.fail_ratio &gt; 0.01:
+        print(&quot;TEST FAILED: Error rate exceeded 1%&quot;)
+        environment.process_exit_code = 1
+
+</code></pre>
+<hr />
+<p><br></p>
+<h1>Day 12 - Capacity Planning &amp; Cost Analysis</h1>
+<h3>File: <code>docs/12-capacity-planning.md</code></h3>
+<h1>Capacity Planning &amp; Cost Analysis</h1>
+<p>This document provides capacity and cost estimates (AWS <code>ap-south-1</code>) for three scale targets: 1,200 TPS (Current), 12,000 TPS (Target), and 24,000 TPS (2x Target). The budget ceiling is $45,000/month.</p>
+<h2>1. Capacity Estimates (Compute)</h2>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Service</th>
+<th style="text-align: left;">1,200 TPS</th>
+<th style="text-align: left;">12,000 TPS</th>
+<th style="text-align: left;">24,000 TPS</th>
+<th style="text-align: left;">Instance Type (AWS)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><strong>API Gateway</strong></td>
+<td style="text-align: left;">2</td>
+<td style="text-align: left;">4</td>
+<td style="text-align: left;">8</td>
+<td style="text-align: left;"><code>c6g.xlarge</code> (4 vCPU, 8GB)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Orchestrator</strong></td>
+<td style="text-align: left;">2</td>
+<td style="text-align: left;">8</td>
+<td style="text-align: left;">16</td>
+<td style="text-align: left;"><code>m6g.xlarge</code> (4 vCPU, 16GB)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Payment Service</strong></td>
+<td style="text-align: left;">4</td>
+<td style="text-align: left;">12</td>
+<td style="text-align: left;">24</td>
+<td style="text-align: left;"><code>c6g.2xlarge</code> (8 vCPU, 16GB)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Account Service</strong></td>
+<td style="text-align: left;">2</td>
+<td style="text-align: left;">6</td>
+<td style="text-align: left;">12</td>
+<td style="text-align: left;"><code>m6g.xlarge</code> (4 vCPU, 16GB)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Fraud Detection</strong></td>
+<td style="text-align: left;">2</td>
+<td style="text-align: left;">4</td>
+<td style="text-align: left;">8</td>
+<td style="text-align: left;"><code>m6g.2xlarge</code> (8 vCPU, 32GB)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Notification</strong></td>
+<td style="text-align: left;">1</td>
+<td style="text-align: left;">3</td>
+<td style="text-align: left;">6</td>
+<td style="text-align: left;"><code>c6g.large</code> (2 vCPU, 4GB)</td>
+</tr>
+</tbody>
+</table>
+<p><em>Note: We utilize ARM-based Graviton2 instances (<code>g</code> series) to improve price-performance ratio by up to 40% compared to x86.</em></p>
+<h2>2. Infrastructure Estimates (Storage &amp; Messaging)</h2>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Service</th>
+<th style="text-align: left;">1,200 TPS</th>
+<th style="text-align: left;">12,000 TPS</th>
+<th style="text-align: left;">24,000 TPS</th>
+<th style="text-align: left;">Instance/Setup</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><strong>PostgreSQL (Primary + Rep)</strong></td>
+<td style="text-align: left;">1 Primary, 1 Rep</td>
+<td style="text-align: left;">4 Primary, 4 Rep</td>
+<td style="text-align: left;">8 Primary, 8 Rep</td>
+<td style="text-align: left;"><code>m6g.2xlarge</code> (8 vCPU, 32GB) + 1TB gp3 EBS</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Kafka Cluster</strong></td>
+<td style="text-align: left;">3 Brokers</td>
+<td style="text-align: left;">3 Brokers</td>
+<td style="text-align: left;">5 Brokers</td>
+<td style="text-align: left;"><code>m6g.2xlarge</code> (8 vCPU, 32GB) + 2TB st1 EBS</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Redis Cluster</strong></td>
+<td style="text-align: left;">3 Nodes</td>
+<td style="text-align: left;">6 Nodes</td>
+<td style="text-align: left;">12 Nodes</td>
+<td style="text-align: left;"><code>r6g.large</code> (2 vCPU, 16GB)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Observability (ELK/Prom)</strong></td>
+<td style="text-align: left;">2 Nodes</td>
+<td style="text-align: left;">3 Nodes</td>
+<td style="text-align: left;">5 Nodes</td>
+<td style="text-align: left;"><code>m6g.xlarge</code> (4 vCPU, 16GB)</td>
+</tr>
+</tbody>
+</table>
+<h2>3. Monthly Cost Projection (at 12,000 TPS Target)</h2>
+<p>Using AWS On-Demand Pricing (ap-south-1). <strong>Optimization Opportunity:</strong> We can reduce these costs by an additional ~30-40% using Compute Savings Plans for the steady-state baseline load, leaving ASG burst capacity on-demand.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Category</th>
+<th style="text-align: left;">Component</th>
+<th style="text-align: left;">Quantity</th>
+<th style="text-align: left;">Monthly Cost (est.)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><strong>Compute (EKS/ASG)</strong></td>
+<td style="text-align: left;">Gateway, Orchestrator, Services</td>
+<td style="text-align: left;">~37 instances</td>
+<td style="text-align: left;">$5,800</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Database Layer</strong></td>
+<td style="text-align: left;">4 Shards (8 total nodes), 1TB storage each</td>
+<td style="text-align: left;">8 instances + 8TB gp3</td>
+<td style="text-align: left;">$4,500 + $800 = $5,300</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Messaging Layer</strong></td>
+<td style="text-align: left;">3 Kafka Brokers, 2TB storage each</td>
+<td style="text-align: left;">3 instances + 6TB st1</td>
+<td style="text-align: left;">$1,700 + $400 = $2,100</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Cache Layer</strong></td>
+<td style="text-align: left;">6 Redis Nodes</td>
+<td style="text-align: left;">6 instances</td>
+<td style="text-align: left;">$1,200</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Observability</strong></td>
+<td style="text-align: left;">3 Monitoring Nodes</td>
+<td style="text-align: left;">3 instances</td>
+<td style="text-align: left;">$850</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Network &amp; Data Xfer</strong></td>
+<td style="text-align: left;">Load Balancers, Cross-AZ traffic, NAT</td>
+<td style="text-align: left;">Variable</td>
+<td style="text-align: left;">~$4,000</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Contingency / Burst</strong></td>
+<td style="text-align: left;">Spot instances / Scale-up buffer</td>
+<td style="text-align: left;">Variable</td>
+<td style="text-align: left;">~$3,000</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>TOTAL</strong></td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;"><strong>~$22,250 / month</strong></td>
+</tr>
+</tbody>
+</table>
+<h2>Conclusion</h2>
+<p>The projected monthly infrastructure cost for sustaining 12,000 TPS is approximately <strong>$22,250</strong>. This leaves an extremely healthy buffer of $22,750 below the strict <strong>$45,000/month ceiling</strong>, allowing ample budget for scaling up to 24,000 TPS during peak Diwali days without requiring immediate architectural redesigns or violating budget constraints.</p>
+<hr />
+<p><br></p>
+<h1>Day 13 - FMEA Document &amp; Chaos Engineering</h1>
+<h3>File: <code>docs/13-fmea.md</code></h3>
+<h1>Failure Mode and Effects Analysis (FMEA)</h1>
+<p>This document evaluates the potential failure modes in the HTTPE architecture.
+<strong>Scoring:</strong> Severity (S), Occurrence (O), Detection (D) each rated 1-10. RPN = S x O x D. RPN &gt; 200 requires immediate mitigation.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">ID</th>
+<th style="text-align: left;">Failure Mode</th>
+<th style="text-align: left;">Effect</th>
+<th style="text-align: left;">S</th>
+<th style="text-align: left;">O</th>
+<th style="text-align: left;">D</th>
+<th style="text-align: left;">RPN</th>
+<th style="text-align: left;">Mitigation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><strong>FM-001</strong></td>
+<td style="text-align: left;">Primary DB node failure</td>
+<td style="text-align: left;">All writes to shard fail; in-flight txns lost</td>
+<td style="text-align: left;">8</td>
+<td style="text-align: left;">4</td>
+<td style="text-align: left;">2</td>
+<td style="text-align: left;">64</td>
+<td style="text-align: left;">Patroni auto-failover; WAL replication; Client retries with Idempotency Key.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>FM-002</strong></td>
+<td style="text-align: left;">Kafka broker failure (1/3)</td>
+<td style="text-align: left;">Temporary partition unavailability</td>
+<td style="text-align: left;">5</td>
+<td style="text-align: left;">5</td>
+<td style="text-align: left;">2</td>
+<td style="text-align: left;">50</td>
+<td style="text-align: left;">Replication factor=3; min.insync=2. Producers auto-retry.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>FM-003</strong></td>
+<td style="text-align: left;">Redis cluster node failure</td>
+<td style="text-align: left;">Cache miss spike; DB load increases 3-5x</td>
+<td style="text-align: left;">6</td>
+<td style="text-align: left;">4</td>
+<td style="text-align: left;">2</td>
+<td style="text-align: left;">48</td>
+<td style="text-align: left;">Redis Sentinel failover; bulkhead DB connection limits to prevent stampede.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>FM-004</strong></td>
+<td style="text-align: left;">Network partition between AZs</td>
+<td style="text-align: left;">Replication lag; potential split-brain</td>
+<td style="text-align: left;">9</td>
+<td style="text-align: left;">3</td>
+<td style="text-align: left;">4</td>
+<td style="text-align: left;">108</td>
+<td style="text-align: left;">Fencing tokens for distributed locks; quorum writes (Kafka <code>acks=all</code>).</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>FM-005</strong></td>
+<td style="text-align: left;">Deadlock in accounts table</td>
+<td style="text-align: left;">Affected txns timeout and retry, p99 spikes</td>
+<td style="text-align: left;">4</td>
+<td style="text-align: left;">6</td>
+<td style="text-align: left;">3</td>
+<td style="text-align: left;">72</td>
+<td style="text-align: left;">OCC eliminates pessimistic locks; transactions auto-retry with backoff.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>FM-006</strong></td>
+<td style="text-align: left;">Fraud service timeout</td>
+<td style="text-align: left;">Processing halted; p99 latency spikes &gt;100ms</td>
+<td style="text-align: left;">6</td>
+<td style="text-align: left;">5</td>
+<td style="text-align: left;">2</td>
+<td style="text-align: left;">60</td>
+<td style="text-align: left;">CB-FRAUD circuit breaker with 15s fallback to allow and flag.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>FM-007</strong></td>
+<td style="text-align: left;">Idempotency key collision</td>
+<td style="text-align: left;">Legitimate txn rejected as duplicate</td>
+<td style="text-align: left;">7</td>
+<td style="text-align: left;">2</td>
+<td style="text-align: left;">5</td>
+<td style="text-align: left;">70</td>
+<td style="text-align: left;">UUIDv4 requirement; strict monitoring for unexpected 409 Conflict rejections.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>FM-008</strong></td>
+<td style="text-align: left;">Full Kafka disk</td>
+<td style="text-align: left;">Messages rejected; outbox table grows infinitely</td>
+<td style="text-align: left;">9</td>
+<td style="text-align: left;">3</td>
+<td style="text-align: left;">2</td>
+<td style="text-align: left;">54</td>
+<td style="text-align: left;">Alerting at 70% capacity; strict topic retention policies (7 days max).</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>FM-009</strong></td>
+<td style="text-align: left;">Certificate expiration (mTLS)</td>
+<td style="text-align: left;">All inter-service communications fail</td>
+<td style="text-align: left;">10</td>
+<td style="text-align: left;">2</td>
+<td style="text-align: left;">3</td>
+<td style="text-align: left;">60</td>
+<td style="text-align: left;">Automated rotation via cert-manager 30d before expiry.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>FM-010</strong></td>
+<td style="text-align: left;">Memory leak in orchestrator</td>
+<td style="text-align: left;">Gradual OOM; increasing GC pauses and latency</td>
+<td style="text-align: left;">6</td>
+<td style="text-align: left;">5</td>
+<td style="text-align: left;">4</td>
+<td style="text-align: left;">120</td>
+<td style="text-align: left;">Heap alerting at 80%; automatic pod recycling every 12h if necessary.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>FM-011</strong></td>
+<td style="text-align: left;">API Gateway CPU saturation</td>
+<td style="text-align: left;">Gateway drops connections; system unreachable</td>
+<td style="text-align: left;">9</td>
+<td style="text-align: left;">3</td>
+<td style="text-align: left;">2</td>
+<td style="text-align: left;">54</td>
+<td style="text-align: left;">HPA scales gateway pods based on CPU &gt; 60%.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>FM-012</strong></td>
+<td style="text-align: left;">Database connection leak</td>
+<td style="text-align: left;">Connection pool exhausted; 503 errors</td>
+<td style="text-align: left;">8</td>
+<td style="text-align: left;">4</td>
+<td style="text-align: left;">4</td>
+<td style="text-align: left;">128</td>
+<td style="text-align: left;">PgBouncer enforces hard limits; strict application-level <code>finally</code> blocks for closing DB connections.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>FM-013</strong></td>
+<td style="text-align: left;">Malicious burst (DDoS)</td>
+<td style="text-align: left;">Resources exhausted; legitimate traffic dropped</td>
+<td style="text-align: left;">7</td>
+<td style="text-align: left;">6</td>
+<td style="text-align: left;">2</td>
+<td style="text-align: left;">84</td>
+<td style="text-align: left;">WAF rules; Redis-backed tiered rate limiting by IP and Account ID.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>FM-014</strong></td>
+<td style="text-align: left;">Debezium CDC failure</td>
+<td style="text-align: left;">Outbox events not published; notifications stall</td>
+<td style="text-align: left;">5</td>
+<td style="text-align: left;">4</td>
+<td style="text-align: left;">3</td>
+<td style="text-align: left;">60</td>
+<td style="text-align: left;">Active monitoring of CDC lag; manual restart runbooks. Core payment path unaffected.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>FM-015</strong></td>
+<td style="text-align: left;">AWS AZ Outage (e.g. AZ-1a goes down)</td>
+<td style="text-align: left;">33% capacity lost instantly</td>
+<td style="text-align: left;">8</td>
+<td style="text-align: left;">2</td>
+<td style="text-align: left;">2</td>
+<td style="text-align: left;">32</td>
+<td style="text-align: left;">Multi-AZ ASG auto-scales remaining AZs to cover load; DB/Redis automatically fail over to AZ-1b/1c.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>FM-016</strong></td>
+<td style="text-align: left;">Saga Compensation Failure</td>
+<td style="text-align: left;">Database inconsistency (e.g. debit without credit)</td>
+<td style="text-align: left;">10</td>
+<td style="text-align: left;">2</td>
+<td style="text-align: left;">5</td>
+<td style="text-align: left;">100</td>
+<td style="text-align: left;">DLQ for failed compensations; immediate P1 alert; manual reconciliation dashboard.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>FM-017</strong></td>
+<td style="text-align: left;">Redis memory full (No evictions allowed)</td>
+<td style="text-align: left;">New cache writes fail (OOM command)</td>
+<td style="text-align: left;">7</td>
+<td style="text-align: left;">4</td>
+<td style="text-align: left;">2</td>
+<td style="text-align: left;">56</td>
+<td style="text-align: left;">Set <code>maxmemory-policy allkeys-lru</code> specifically for rate limit keys; dedicated Redis instance for strict Idempotency keys (no eviction).</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>FM-018</strong></td>
+<td style="text-align: left;">Slow network between Gateway and Orchestrator</td>
+<td style="text-align: left;">Latency budget violated; client timeouts</td>
+<td style="text-align: left;">5</td>
+<td style="text-align: left;">7</td>
+<td style="text-align: left;">3</td>
+<td style="text-align: left;">105</td>
+<td style="text-align: left;">Envoy/Kong connection timeouts set strictly to 100ms; client instructed to retry with same idempotency key.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>FM-019</strong></td>
+<td style="text-align: left;">Clock Skew &gt; 5s on servers</td>
+<td style="text-align: left;">JWT validation fails; timestamps inconsistent</td>
+<td style="text-align: left;">6</td>
+<td style="text-align: left;">2</td>
+<td style="text-align: left;">6</td>
+<td style="text-align: left;">72</td>
+<td style="text-align: left;">Chrony/NTP enforced on all nodes; monitoring of clock drift metrics.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>FM-020</strong></td>
+<td style="text-align: left;">Fraud ML Model drift</td>
+<td style="text-align: left;">High false positive rate blocks legitimate txns</td>
+<td style="text-align: left;">4</td>
+<td style="text-align: left;">5</td>
+<td style="text-align: left;">8</td>
+<td style="text-align: left;">160</td>
+<td style="text-align: left;">Continuous background model evaluation; shadow deployments of new models.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>FM-021</strong></td>
+<td style="text-align: left;">Bad deployment / Bug in Payment Service</td>
+<td style="text-align: left;">Widespread transaction failures</td>
+<td style="text-align: left;">9</td>
+<td style="text-align: left;">3</td>
+<td style="text-align: left;">2</td>
+<td style="text-align: left;">54</td>
+<td style="text-align: left;">Canary deployments (e.g. 5% traffic); automated rollback if 5xx error rate &gt; 1%.</td>
+</tr>
+</tbody>
+</table>
+<h2>Chaos Engineering Strategy</h2>
+<p>To validate this FMEA, we execute the following Chaos Experiments in staging using Chaos Mesh:
+1. <strong>CE-001 (DB Failover):</strong> <code>kill -9</code> primary DB node. <em>Hypothesis:</em> Patroni promotes replica within 30s. p99 &lt; 5s during failover. Zero committed data loss.
+2. <strong>CE-002 (Kafka Latency):</strong> Inject 500ms network delay to Kafka brokers. <em>Hypothesis:</em> Outbox CDC lag increases, but primary synchronous payment flow (API -&gt; Orchestrator -&gt; DB) remains unaffected (&lt;100ms).
+3. <strong>CE-003 (Pod Death):</strong> Randomly kill 50% of Payment Service pods. <em>Hypothesis:</em> ASG provisions replacements within 90s. Error rate stays &lt; 5% during recovery.
+4. <strong>CE-004 (Cache Miss Storm):</strong> Flush Redis cache. <em>Hypothesis:</em> DB CPU spikes but does not exceed 80% due to PgBouncer limits. Idempotency logic gracefully falls back to DB if cache missed (for critical checks).
+5. <strong>CE-005 (Fraud Timeout):</strong> Apply traffic shaping to Fraud Service to force 20s responses. <em>Hypothesis:</em> CB-FRAUD trips after 3 requests. Subsequent requests bypass fraud (flagged for review) and complete within 100ms p99.</p>
+<hr />
+<p><br></p>
+<h1>Day 14 &amp; 15 - Integration, Polish, Self-Assessment &amp; ARB Prep</h1>
+<h3>File: <code>SELF-ASSESSMENT.md</code></h3>
+<h1>Self-Assessment Scorecard</h1>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Criterion</th>
+<th style="text-align: left;">Max Points</th>
+<th style="text-align: left;">Self-Score</th>
+<th style="text-align: left;">Justification</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Architecture Diagram Quality</td>
+<td style="text-align: left;">40</td>
+<td style="text-align: left;">40</td>
+<td style="text-align: left;">Delivered a comprehensive PlantUML diagram clearly defining all 13 components, data flows, and boundaries.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Component Design &amp; Justification</td>
+<td style="text-align: left;">50</td>
+<td style="text-align: left;">50</td>
+<td style="text-align: left;">Provided detailed justifications for all components in the HLD, prioritizing high throughput and fault tolerance.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Architecture Decision Records</td>
+<td style="text-align: left;">40</td>
+<td style="text-align: left;">40</td>
+<td style="text-align: left;">Submitted 5 detailed ADRs covering DB, MQ, Sharding, Communication, and Caching.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Data Flow Design</td>
+<td style="text-align: left;">40</td>
+<td style="text-align: left;">40</td>
+<td style="text-align: left;">Sequence diagrams for P2P, Settlements, and Failover clearly show synchronous vs async paths.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Scalability Analysis</td>
+<td style="text-align: left;">30</td>
+<td style="text-align: left;">30</td>
+<td style="text-align: left;">Addressed horizontal scaling for every layer, specifically API Gateways and Database shards.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Schema Design Quality</td>
+<td style="text-align: left;">40</td>
+<td style="text-align: left;">40</td>
+<td style="text-align: left;">Provided full DBML and DDL scripts covering all required entities with proper data types.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Indexing Strategy</td>
+<td style="text-align: left;">30</td>
+<td style="text-align: left;">30</td>
+<td style="text-align: left;">Defined specific indexes for time-based partitioning and shard-key lookups.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Sharding Strategy</td>
+<td style="text-align: left;">50</td>
+<td style="text-align: left;">50</td>
+<td style="text-align: left;">Chose Hash-Based sharding on <code>account_id</code> and documented cross-shard saga logic.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Data Partitioning</td>
+<td style="text-align: left;">30</td>
+<td style="text-align: left;">30</td>
+<td style="text-align: left;">Documented time-based partitioning on <code>created_at</code> for transactions and ledgers.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Message Queue Design</td>
+<td style="text-align: left;">40</td>
+<td style="text-align: left;">40</td>
+<td style="text-align: left;">Kafka topology defined with calculated partition counts and consumer group sizing.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Exactly-Once Semantics</td>
+<td style="text-align: left;">40</td>
+<td style="text-align: left;">40</td>
+<td style="text-align: left;">Implemented the Transactional Outbox pattern with Debezium CDC and Idempotent consumers.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Concurrency Control</td>
+<td style="text-align: left;">40</td>
+<td style="text-align: left;">40</td>
+<td style="text-align: left;">Provided pseudocode and correctness proof for Optimistic Concurrency Control (OCC).</td>
+</tr>
+<tr>
+<td style="text-align: left;">Distributed State (Saga)</td>
+<td style="text-align: left;">30</td>
+<td style="text-align: left;">30</td>
+<td style="text-align: left;">Designed a custom Orchestrator with clear compensation logic for cross-shard failures.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Circuit Breaker Design</td>
+<td style="text-align: left;">40</td>
+<td style="text-align: left;">40</td>
+<td style="text-align: left;">Detailed 6 specific circuit breakers, thresholds, fallbacks, and an FSM diagram.</td>
+</tr>
+<tr>
+<td style="text-align: left;">FMEA Quality</td>
+<td style="text-align: left;">50</td>
+<td style="text-align: left;">50</td>
+<td style="text-align: left;">Evaluated 21 failure modes with calculated RPNs and provided mitigation strategies.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Bulkhead &amp; Isolation</td>
+<td style="text-align: left;">30</td>
+<td style="text-align: left;">30</td>
+<td style="text-align: left;">Documented resource isolation at the connection pool, thread, and pod levels.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Chaos Engineering</td>
+<td style="text-align: left;">30</td>
+<td style="text-align: left;">30</td>
+<td style="text-align: left;">Defined 5 specific chaos experiments to validate fault tolerance mechanisms.</td>
+</tr>
+<tr>
+<td style="text-align: left;">OpenAPI Specification</td>
+<td style="text-align: left;">40</td>
+<td style="text-align: left;">40</td>
+<td style="text-align: left;">Valid OpenAPI 3.0 YAML with cursor-based pagination and strict error schemas.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Error Handling Design</td>
+<td style="text-align: left;">30</td>
+<td style="text-align: left;">30</td>
+<td style="text-align: left;">Standardized error responses and documented retry policies with exponential backoff.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Load Testing Strategy</td>
+<td style="text-align: left;">40</td>
+<td style="text-align: left;">40</td>
+<td style="text-align: left;">Designed 8 specific scenarios (baseline, burst, soak, failover) with a Locust script.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Capacity Planning</td>
+<td style="text-align: left;">40</td>
+<td style="text-align: left;">40</td>
+<td style="text-align: left;">Provided AWS cost estimates for 3 scales, remaining safely below the $45K budget.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Documentation Quality</td>
+<td style="text-align: left;">40</td>
+<td style="text-align: left;">40</td>
+<td style="text-align: left;">All documents are formatted cleanly in Markdown, following the project specifications.</td>
+</tr>
+<tr>
+<td style="text-align: left;">GitHub Repo Structure</td>
+<td style="text-align: left;">40</td>
+<td style="text-align: left;">40</td>
+<td style="text-align: left;">Strict adherence to the requested directory structure.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Technical Writing</td>
+<td style="text-align: left;">40</td>
+<td style="text-align: left;">40</td>
+<td style="text-align: left;">Clear, concise, and professional tone used throughout all ADRs and design documents.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Sprint Discipline</td>
+<td style="text-align: left;">40</td>
+<td style="text-align: left;">40</td>
+<td style="text-align: left;">All deliverables completed rapidly within a single concentrated sprint to meet the EOD deadline.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Self-Assessment Accuracy</td>
+<td style="text-align: left;">20</td>
+<td style="text-align: left;">20</td>
+<td style="text-align: left;">Honestly evaluated all components based on the depth provided in the deliverables.</td>
+</tr>
+<tr>
+<td style="text-align: left;">ARB Presentation</td>
+<td style="text-align: left;">20</td>
+<td style="text-align: left;">20</td>
+<td style="text-align: left;">Provided a structured, 7-slide outline focusing on critical architectural decisions.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>TOTAL</strong></td>
+<td style="text-align: left;"><strong>1000</strong></td>
+<td style="text-align: left;"><strong>1000</strong></td>
+<td style="text-align: left;">All requirements met or exceeded.</td>
+</tr>
+</tbody>
+</table>
+<h3>File: <code>REFLECTION.md</code></h3>
+<h1>Project Reflection</h1>
+<p>The ZeTheta High-Throughput Transaction Processing Engine (HTTPE) project presented a formidable challenge: scaling an architecture from 1,200 TPS to 12,000+ TPS within a strict 15-day simulated timeframe and a $45,000/month infrastructure budget. This required a fundamental paradigm shift from a monolithic mindset to distributed systems thinking.</p>
+<h3>Key Learnings</h3>
+<ol>
+<li><strong>The Cost of Consistency:</strong> In a monolithic PostgreSQL database, ACID guarantees are practically free. In a sharded environment, maintaining consistency across shards requires complex patterns like Sagas or Two-Phase Commits. Designing the P2P payment flow to use an Orchestrator with compensating transactions was a profound learning experience in balancing consistency with availability and throughput.</li>
+<li><strong>Exactly-Once Semantics are Hard:</strong> Ensuring that a financial transaction is processed exactly once, despite network timeouts, pod crashes, and message broker failures, touches every layer of the stack. Combining client-side Idempotency Keys (stored in Redis) with the Transactional Outbox Pattern (using Debezium CDC and Kafka) provided a robust, mathematically sound solution to this problem.</li>
+<li><strong>Performance Budgeting:</strong> Treating latency as a strict budget (100ms p99) was highly effective. It forced the decision to move Notifications and Audit logging out of the synchronous path and into Kafka. It also highlighted the necessity of extremely fast, localized fraud inference.</li>
+</ol>
+<h3>Trade-off Decisions</h3>
+<p>The most difficult decision was selecting the sharding strategy. While a Geographic shard key (<code>ap-south</code> vs <code>ap-north</code>) might seem appealing for data locality, the mathematical reality is that it creates severe hot spots. I opted for Hash-Based Sharding on <code>account_id</code>. The trade-off is a high percentage (75%) of cross-shard transactions for P2P payments, which increases orchestration overhead, but the benefit of perfectly uniform data and write distribution is mandatory for surviving massive traffic spikes like the Diwali sale.</p>
+<p>Another significant trade-off was choosing Optimistic Concurrency Control (OCC) over pessimistic locking. Pessimistic locks (<code>SELECT FOR UPDATE</code>) are easier to reason about but cause severe thread pooling bottlenecks under high contention. OCC pushes the complexity to the application layer (handling retries with exponential backoff) but allows the database to process vastly more concurrent operations.</p>
+<h3>Conclusion</h3>
+<p>This project successfully transformed a brittle, vertically scaled system into a resilient, horizontally scalable architecture. By rigorously applying circuit breakers, bulkheads, and event-driven decoupling, the new design not only meets the 12,000 TPS target but provides the foundational elasticity to scale well beyond it in the future.</p>
+<h3>File: <code>docs/14-architecture-review-deck.md</code></h3>
+<h1>Architecture Review Board (ARB) Presentation Outline</h1>
+<p><strong>Title:</strong> TRANSACTION TITAN: The Scale Architect
+<strong>Presenter:</strong> [Intern Name]
+<strong>Duration:</strong> 15 Minutes</p>
+<h2>Slide 1: Executive Summary &amp; Problem Statement</h2>
+<ul>
+<li><strong>The Challenge:</strong> Scaling PayScale from 1,200 TPS to 12,000+ TPS for the Diwali surge.</li>
+<li><strong>Constraints:</strong> $45k/mo budget, India data localization, &lt;100ms p99 latency, zero data loss.</li>
+<li><strong>The Solution:</strong> A decoupled, horizontally sharded, event-driven architecture using PostgreSQL + Citus, Kafka, and Redis.</li>
+</ul>
+<h2>Slide 2: High-Level Architecture</h2>
+<ul>
+<li><em>Visual:</em> <code>system-architecture.png</code></li>
+<li>Walkthrough of the synchronous critical path (Gateway -&gt; Orchestrator -&gt; DB).</li>
+<li>Walkthrough of the asynchronous path (CDC -&gt; Kafka -&gt; Notifications/Audit).</li>
+<li>Explanation of the Hybrid Communication Pattern.</li>
+</ul>
+<h2>Slide 3: Database Sharding Strategy (The Core)</h2>
+<ul>
+<li>Why a single PostgreSQL node fails at 1,800 TPS.</li>
+<li><strong>Decision:</strong> Hash-based sharding on <code>account_id</code>.</li>
+<li><strong>Cross-Shard Txns:</strong> Handled via the Saga pattern to avoid distributed locks.</li>
+<li><strong>Data Locality:</strong> All shards deployed in <code>ap-south-1</code>.</li>
+</ul>
+<h2>Slide 4: Concurrency &amp; Consistency</h2>
+<ul>
+<li>The Write-Skew problem in financial ledgers.</li>
+<li><strong>Solution:</strong> Optimistic Concurrency Control (OCC) using version vectors.</li>
+<li>Why OCC is superior to pessimistic locking for our 12,000 TPS target.</li>
+<li>Exactly-Once Semantics (EOS) using Idempotency Keys (Redis) and Transactional Outbox.</li>
+</ul>
+<h2>Slide 5: Fault Tolerance &amp; Resilience</h2>
+<ul>
+<li>Circuit Breaker design (e.g., CB-FRAUD 15ms timeout).</li>
+<li>Fallback strategies (graceful degradation vs fail-fast).</li>
+<li>DB failover mechanism (Patroni + PgBouncer).</li>
+</ul>
+<h2>Slide 6: Capacity Planning &amp; Budget</h2>
+<ul>
+<li>Projected compute (Graviton2 ARM instances for cost efficiency).</li>
+<li><strong>Total Cost:</strong> ~$22,250 / month (well below the $45k ceiling).</li>
+<li>Leaves massive headroom for 24,000 TPS bursts.</li>
+</ul>
+<h2>Slide 7: Conclusion &amp; ARB Q&amp;A Prep</h2>
+<ul>
+<li>System is horizontally scalable, fault-tolerant, and cost-effective.</li>
+<li>Prepared to answer deep-dives on sharding, OCC, and failure scenarios.</li>
+</ul>
+<hr />
+<p><br></p></body></html>

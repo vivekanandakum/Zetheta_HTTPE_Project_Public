@@ -1,0 +1,72 @@
+@startuml
+!define RECTANGLE class
+skinparam componentStyle uml2
+skinparam linetype ortho
+
+actor Client
+
+node "API Gateway Layer" {
+  [AWS ALB] as alb
+  [Kong API Gateway\n(Rate Limiting, Auth)] as gateway
+}
+
+node "Microservices (EKS/ASG)" {
+  [Transaction Orchestrator] as orchestrator
+  [Payment Processing Service] as payment
+  [Account Service] as account
+  [Fraud Detection Service] as fraud
+}
+
+node "Asynchronous Services" {
+  [Notification Service] as notify
+  [Audit & Compliance] as audit
+  [Reconciliation Service] as recon
+}
+
+database "Cache Layer" {
+  [Redis Cluster\n(Idempotency, Rate Limits, Features)] as redis
+}
+
+queue "Message Queue / Event Bus" {
+  [Apache Kafka Cluster] as kafka
+}
+
+database "Database Layer" {
+  [PgBouncer\nConnection Pool] as pgbouncer
+  [PostgreSQL + Citus\n(Sharded Primary)] as pg_primary
+  [PostgreSQL Standby\n(Read Replica)] as pg_replica
+}
+
+node "Observability" {
+  [Prometheus / Grafana / ELK] as observability
+}
+
+Client --> alb : HTTP/HTTPS
+alb --> gateway
+gateway --> orchestrator : Route Request
+gateway --> redis : Check Rate Limits / Session
+
+orchestrator --> redis : Check Idempotency Key
+orchestrator --> fraud : Sync Fraud Check (SLA < 15ms)
+orchestrator --> payment : Execute Payment Saga
+orchestrator --> account : Validate Status
+
+payment --> pgbouncer : Execute OCC DB Transaction
+account --> pgbouncer : Read/Update Profile
+
+pgbouncer --> pg_primary : Write/Strong Read
+pg_primary --> pg_replica : Async Replication
+recon --> pg_replica : Batch Reads
+
+orchestrator --> kafka : Publish `TransactionCompleted` Event (Outbox Pattern)
+kafka --> notify : Consume Event
+kafka --> audit : Consume Event
+kafka --> recon : Consume Event
+
+notify --> Client : WebSocket / Push Notification
+audit --> [S3 Archive] : Write Immutable Logs
+
+observability -.-> gateway : Scrape Metrics
+observability -.-> orchestrator : Traces
+observability -.-> pg_primary : Logs/Metrics
+@enduml

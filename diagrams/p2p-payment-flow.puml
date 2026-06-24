@@ -1,0 +1,65 @@
+@startuml
+autonumber
+actor User
+participant "API Gateway" as API
+participant "Orchestrator" as Orch
+participant "Redis" as Cache
+participant "Fraud Service" as Fraud
+participant "Payment Service" as Pay
+participant "PostgreSQL" as DB
+participant "Kafka" as MQ
+participant "Notify Service" as Notify
+
+User -> API : POST /v1/payments (amount, receiver_id, idempotency_key)
+API -> Orch : Route Request
+
+Orch -> Cache : GET idempotency_key
+alt Key Exists
+    Cache --> Orch : Return Cached Response
+    Orch --> User : 200 OK (Idempotent)
+else New Request
+    Orch -> Cache : SET idempotency_key (status: PROCESSING)
+    
+    Orch -> Fraud : Evaluate Transaction
+    note right of Fraud: 15ms Timeout
+    alt Fraud OK or Timeout (Circuit Breaker)
+        Fraud --> Orch : OK / Flag for Review
+        
+        Orch -> Pay : Process Payment Saga
+        Pay -> DB : BEGIN Transaction
+        Pay -> DB : Read Balances (Sender, Receiver)
+        Pay -> DB : UPDATE Sender Balance (OCC check)
+        Pay -> DB : UPDATE Receiver Balance (OCC check)
+        Pay -> DB : INSERT Ledger Entries
+        Pay -> DB : INSERT Outbox Event
+        Pay -> DB : COMMIT
+        
+        alt DB Success
+            DB --> Pay : Success
+            Pay --> Orch : Payment Complete
+            Orch -> Cache : UPDATE idempotency_key (status: COMPLETED)
+            Orch --> API : 200 OK
+            API --> User : Payment Successful
+            
+            == Asynchronous Post-Commit ==
+            DB -> MQ : Outbox Relay publishes TransactionCompleted
+            MQ -> Notify : Consume Event
+            Notify -> User : Push Notification to Receiver
+            
+        else DB Failure (e.g. OCC Conflict)
+            DB --> Pay : Rollback / OCC Error
+            Pay --> Orch : Payment Failed (Retryable)
+            note right of Orch: Retry logic applies here
+            Orch -> Cache : UPDATE idempotency_key (status: FAILED)
+            Orch --> API : 500 Internal Error
+            API --> User : Payment Failed
+        end
+        
+    else Fraud Detected
+        Fraud --> Orch : Blocked
+        Orch -> Cache : UPDATE idempotency_key (status: BLOCKED)
+        Orch --> API : 403 Forbidden
+        API --> User : Transaction Blocked
+    end
+end
+@enduml

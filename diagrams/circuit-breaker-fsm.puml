@@ -1,0 +1,36 @@
+@startuml
+scale 600 width
+
+[*] -> CLOSED
+
+state CLOSED {
+  CLOSED : Normal Operation
+  CLOSED : Requests pass through
+  CLOSED : Failures increment counter
+}
+
+state OPEN {
+  OPEN : Fallback Operation
+  OPEN : Requests short-circuited (Fail Fast)
+  OPEN : Timer running
+}
+
+state HALF_OPEN {
+  HALF_OPEN : Probe Mode
+  HALF_OPEN : Allows limited test traffic
+}
+
+CLOSED --> OPEN : Failure count >= Threshold\n(e.g., 3 failures / 10s)
+OPEN --> HALF_OPEN : Reset Timeout expires\n(e.g., after 15s)
+HALF_OPEN --> CLOSED : Probe Request Succeeds
+HALF_OPEN --> OPEN : Probe Request Fails
+
+note left of CLOSED
+  CB-FRAUD Threshold: 3
+end note
+
+note right of OPEN
+  CB-FRAUD Timeout: 15s
+end note
+
+@enduml
